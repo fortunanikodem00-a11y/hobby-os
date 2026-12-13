@@ -19,8 +19,8 @@ namespace SharkOSX.PullPit
 {
     public sealed class LocalConfigModel
     {
-        public string TursoUrl { get; set; } = "https//hobby-os-hobbyos.aws-eu-central-1.turso.io";
-        public string TursoAuthToken { get; set; } = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTcxNzM2NTksImlkIjoiMDFhMjZmZTMtOGYwMS03MGNjLThhZDYtMjBlY2QyNmFjN2JkIiwia2lkIjoiYWgzV1pTcWEyRXFpZXoyVnVtWDBWN3VneGtqSWN3dFNLa0twMHE4TkFUYyIsInJpZCI6IjI2YjQzMDg0LTI0ZDctNGVjMS1hMWJlLTIyMGI4NjllNzNlMCJ9.jrCqHIvgxcQHvDdyhtlgSgF5vYayxqS_gNfuPmXmVjDaiWPhnXyKDYFoiTlUfTlC_FyeIxX3PiDNE51vnMh-Dg";
+        public string TursoUrl { get; set; } = "hobby-os-hobbyos.aws-eu-central-1.turso.io";
+        public string TursoAuthToken { get; set; } = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicm8iLCJpYXQiOjE3OTcxODc5NzcsImlkIjoiMDFhMjZmZTMtOGYwMS03MGNjLThhZDYtMjBlY2QyNmFjN2JkIiwia2lkIjoiYWgzV1pTcWEyRXFpZXoyVnVtWDBWN3VneGtqSWN3dFNLa0twMHE4TkFUYyIsInJpZCI6IjI2YjQzMDg0LTI0ZDctNGVjMS1hMWJlLTIyMGI4NjllNzNlMCJ9.iyzCWIMSLbucSV9Cee-jC3sd4E6TXUVhQ6_HLzfBNCGU4ute4eLEl5oPdb-Q_Sxc6221gtXwKakmE4K7OEWICA";
         public string GeminiApiKey { get; set; } = string.Empty;
         public bool IsMuted { get; set; } = false;
     }
@@ -841,20 +841,22 @@ namespace SharkOSX.PullPit
                 };
                 session.HostArea.Controls.Add(loadingLabel);
 
-                var proc = new Process
+             var proc = new Process
                 {
                     StartInfo = new ProcessStartInfo
                     {
                         FileName = "dotnet",
-                        Arguments = $"run --project \"{csprojPath}\"",
+                        Arguments = $"run --project \"{csprojPath}\" --nologo",
                         UseShellExecute = false,
                         CreateNoWindow = true,
+                        RedirectStandardOutput = true,
                         RedirectStandardError = true,
+                        StandardOutputEncoding = Encoding.UTF8,
+                        StandardErrorEncoding = Encoding.UTF8,
                         WorkingDirectory = buildRoot
                     },
                     EnableRaisingEvents = true
                 };
-
                 session.Process = proc;
                 proc.Exited += (_, _) =>
                 {
