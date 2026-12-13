@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -60,7 +61,7 @@ namespace SharkOSX.PullPit
         private readonly List<DesktopAppItem> _items = new();
         private readonly List<EmbeddedWindowSession> _runningApps = new();
 
-        private readonly Timer _clockTimer = new();
+        private readonly System.Windows.Forms.Timer _clockTimer = new();
         private readonly Label _topClockLabel = new();
         private readonly Label _taskClockLabel = new();
         private readonly Panel _topBar = new();
@@ -828,7 +829,6 @@ namespace SharkOSX.PullPit
                     }
                 }
 
-                // Tworzymy od razu wewnętrzne okno SHARK OS X + przycisk na pasku zadań
                 var session = CreateEmbeddedWindowSession(item.Title);
 
                 var loadingLabel = new Label
@@ -864,7 +864,6 @@ namespace SharkOSX.PullPit
 
                 proc.Start();
 
-                // Czekamy na pojawienie się głównego okna aplikacji (MainWindowHandle) i osadzamy je wewnątrz SHARK OS X
                 IntPtr childHwnd = IntPtr.Zero;
                 for (int attempt = 0; attempt < 150; attempt++)
                 {
@@ -886,7 +885,6 @@ namespace SharkOSX.PullPit
                         break;
                     }
 
-                    // W przypadku dotnet run właściwy proces potomny .exe może mieć inne PID niż sam host dotnet
                     var candidate = Process.GetProcessesByName(safeName)
                         .FirstOrDefault(p => p.MainWindowHandle != IntPtr.Zero);
                     if (candidate != null)
@@ -953,7 +951,6 @@ namespace SharkOSX.PullPit
                 e.Graphics.DrawRectangle(pen, 0, 0, frame.Width - 1, frame.Height - 1);
             };
 
-            // Pasek tytułowy okna wewnątrz SHARK OS X (styl macOS: czerwony zamknij, żółty minimalizuj, zielony maksymalizuj)
             var titleBar = new Panel
             {
                 Dock = DockStyle.Top,
@@ -999,7 +996,6 @@ namespace SharkOSX.PullPit
                 Font = new Font("Segoe UI", 9f, FontStyle.Bold)
             };
 
-            // Przeciąganie wewnętrznego okna po pulpicie
             bool draggingWin = false;
             Point dragWinStart = Point.Empty;
             void StartWinDrag(object? s, MouseEventArgs e)
@@ -1036,7 +1032,6 @@ namespace SharkOSX.PullPit
             frame.Controls.Add(hostArea);
             frame.Controls.Add(titleBar);
 
-            // Przycisk otwartej aplikacji na pasku zadań (jak w Windows / macOS)
             var taskBtn = new Button
             {
                 Text = $"▣ {title}",
