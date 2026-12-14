@@ -85,7 +85,7 @@ namespace SharkOSX.PullPit
         public Button TaskbarButton { get; set; } = null!;
     }
 
-    public sealed class SharkOSXForm : Form
+  public sealed class SharkOSXForm : Form
     {
         private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(30) };
 
@@ -105,7 +105,6 @@ namespace SharkOSX.PullPit
         private readonly System.Windows.Forms.Timer _clockTimer = new();
         private readonly System.Windows.Forms.Timer _animTimer = new();
 
-        // Logi zawsze na samej górze
         private readonly Panel _topLogBanner = new();
         private readonly Label _topLogLabel = new();
 
@@ -117,13 +116,11 @@ namespace SharkOSX.PullPit
         private readonly Panel _startMenu = new();
         private readonly Button _btnMute = new();
 
-        // Ekran blokady
         private readonly Panel _lockScreen = new();
         private readonly ComboBox _lockUserCombo = new();
         private readonly TextBox _lockPassInput = new();
         private readonly Label _lockStatusLabel = new();
 
-        // Zasoby z GitHub RAW
         private readonly PrivateFontCollection _githubFonts = new();
         private FontFamily? _githubFontFamily;
         private Image? _githubOsLogoImage;
@@ -233,7 +230,6 @@ namespace SharkOSX.PullPit
             };
         }
 
-        // ================= LOGI ZAWSZE NA SAMEJ GÓRZE =================
         private void LogTop(string message)
         {
             string line = $"[{DateTime.Now:HH:mm:ss}] {message}";
@@ -298,7 +294,6 @@ namespace SharkOSX.PullPit
             dlg.ShowDialog(this);
         }
 
-        // ================= KONFIGURACJA, UŻYTKOWNICY I HASŁA W TXT =================
         private static string SanitizeName(string raw)
         {
             string s = new string(raw.Trim().Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-').ToArray());
@@ -353,7 +348,6 @@ namespace SharkOSX.PullPit
 
         private string GetActiveRepoPath()
         {
-            // Konto Admin / wspólne pozostaje w głównym src_repo; reszta ma swoje foldery w users/<user>/src_repo
             if (_cfg.CurrentUser.Equals("Admin", StringComparison.OrdinalIgnoreCase))
                 return _sharedRepoPath;
 
@@ -379,7 +373,6 @@ namespace SharkOSX.PullPit
             _userBadgeLabel.Text = $"👤 {_cfg.CurrentUser} ({info})";
         }
 
-        // ================= ZASOBY Z GITHUB RAW: LOGO OS, LOGO SKLEPU, TAPETA AVI, CZCIONKA =================
         private async Task<Image?> DownloadImageFromRawAsync(string url, string label)
         {
             if (string.IsNullOrWhiteSpace(url)) return null;
@@ -473,7 +466,6 @@ namespace SharkOSX.PullPit
             Invalidate();
         }
 
-        // ================= SKLEP PRZEZ CZYTANIE PLIKÓW GITHUBA + LOGO SKLEPU + IKONY W RAM =================
         private async Task OpenGitHubRepoStoreDialogAsync()
         {
             if (_githubStoreLogoImage == null && !string.IsNullOrWhiteSpace(_cfg.StoreLogoRawUrl))
@@ -483,7 +475,7 @@ namespace SharkOSX.PullPit
 
             using var dlg = new Form
             {
-                Text = "SHARK OS X // Sklep z repozytorium GitHub (bez JSON · ikony w RAM)",
+                Text = "SHARK OS X // Sklep z repozytorium GitHub (ikony w RAM)",
                 Size = new Size(820, 560),
                 StartPosition = FormStartPosition.CenterParent,
                 BackColor = Color.FromArgb(248, 250, 252)
@@ -588,15 +580,6 @@ namespace SharkOSX.PullPit
             List<GitHubRepoFileEntry> repoEntries = new();
             Dictionary<string, byte[]> ramDownloadedCache = new(StringComparer.OrdinalIgnoreCase);
 
-            string ResolveRawUrl(string fileName, string? apiDownloadUrl)
-            {
-                string rawBase = txtRawBase.Text.Trim().TrimEnd('/');
-                if (!string.IsNullOrWhiteSpace(rawBase))
-                    return $"{rawBase}/{fileName}";
-                return apiDownloadUrl ?? string.Empty;
-            }
-
-            // Rozpakowuje paczkę w RAM i szuka app/icon/*.png bez zapisywania na dysk
             Image? ExtractIconFromPackageInRam(byte[] zipBytes)
             {
                 using var ms = new MemoryStream(zipBytes, writable: false);
@@ -627,44 +610,19 @@ namespace SharkOSX.PullPit
 
                 try
                 {
-                    LogTop($"Czytanie plików z GitHub API: {_cfg.StoreContentsApiUrl}");
-                    string json = await _http.GetStringAsync(_cfg.StoreContentsApiUrl);
-                    using var doc = JsonDocument.Parse(json);
-
-                    foreach (var el in doc.RootElement.EnumerateArray())
+                    repoEntries = await FetchGitHubContentsApiAsync(_cfg.StoreContentsApiUrl, _cfg.StoreRawBaseUrl);
+                    foreach (var entry in repoEntries)
                     {
-                        string type = el.TryGetProperty("type", out var tProp) ? tProp.GetString() ?? "" : "";
-                        string name = el.TryGetProperty("name", out var nProp) ? nProp.GetString() ?? "" : "";
-                        if (!type.Equals("file", StringComparison.OrdinalIgnoreCase)) continue;
-
-                        string ext = Path.GetExtension(name).ToLowerInvariant();
-                        if (ext is not (".pllp" or ".pullpit" or ".cs")) continue;
-
-                        string path = el.TryGetProperty("path", out var pProp) ? pProp.GetString() ?? name : name;
-                        string dlUrl = el.TryGetProperty("download_url", out var dProp) ? dProp.GetString() ?? "" : "";
-                        long size = el.TryGetProperty("size", out var sProp) && sProp.TryGetInt64(out var sz) ? sz : 0;
-
-                        string finalRawUrl = ResolveRawUrl(name, dlUrl);
-
-                        var entry = new GitHubRepoFileEntry
-                        {
-                            Name = name,
-                            Path = path,
-                            Type = type,
-                            DownloadUrl = finalRawUrl,
-                            Size = size
-                        };
-                        repoEntries.Add(entry);
-
-                        var item = new ListViewItem(name);
-                        item.SubItems.Add(size.ToString());
+                        string ext = Path.GetExtension(entry.Name).ToLowerInvariant();
+                        var item = new ListViewItem(entry.Name);
+                        item.SubItems.Add(entry.Size.ToString());
                         item.SubItems.Add(ext is ".pllp" or ".pullpit" ? "Gotowe do sprawdzenia w RAM" : "Skrypt .cs (brak paczki)");
-                        item.SubItems.Add(finalRawUrl);
+                        item.SubItems.Add(entry.DownloadUrl);
                         item.Tag = entry;
                         lv.Items.Add(item);
                     }
 
-                    LogTop($"Znaleziono {repoEntries.Count} paczek/skryptów bezpośrednio w repozytorium GitHub.");
+                    LogTop($"Znaleziono {repoEntries.Count} paczek/skryptów w repozytorium GitHub.");
                 }
                 catch (Exception ex)
                 {
@@ -748,13 +706,12 @@ namespace SharkOSX.PullPit
             dlg.ShowDialog(this);
         }
 
-        // ================= TURSO (ZAUFANI TWÓRCY) =================
         private async Task RefreshTrustedKeysFromTursoAsync(bool showErrors)
         {
             if (string.IsNullOrWhiteSpace(_cfg.TursoUrl) || string.IsNullOrWhiteSpace(_cfg.TursoAuthToken))
             {
                 if (showErrors)
-                    MessageBox.Show("Uzupełnij URL oraz Auth Token bazy Turso w Ustawieniach.", "SHARK OS X // Turso");
+                    MessageBox.Show("Uzupełnij URL oraz Auth Token bazy Turso w Ustawieniach.", "SHARK OS X // Turso API");
                 return;
             }
 
@@ -808,17 +765,52 @@ namespace SharkOSX.PullPit
                 }
 
                 _trustedKeysCache = newCache;
-                LogTop($"Zsynchronizowano {_trustedKeysCache.Count} zaufanych kluczy z bazy Turso.");
+                LogTop($"Zsynchronizowano {_trustedKeysCache.Count} zaufanych kluczy z Turso API.");
             }
             catch (Exception ex)
             {
-                LogTop($"Błąd Turso: {ex.Message}");
+                LogTop($"Błąd Turso API: {ex.Message}");
                 if (showErrors)
-                    MessageBox.Show($"Błąd połączenia z bazą Turso:\n{ex.Message}", "SHARK OS X // Błąd Turso");
+                    MessageBox.Show($"Błąd połączenia z Turso API:\n{ex.Message}", "SHARK OS X // Błąd Turso API");
             }
         }
 
-        // ================= SKANOWANIE AKTYWNEGO REPOZYTORIUM =================
+        private async Task<List<GitHubRepoFileEntry>> FetchGitHubContentsApiAsync(string apiUrl, string rawBaseUrl)
+        {
+            var entries = new List<GitHubRepoFileEntry>();
+            LogTop($"Zapytanie do GitHub Contents API: {apiUrl}");
+            string json = await _http.GetStringAsync(apiUrl);
+            using var doc = JsonDocument.Parse(json);
+
+            foreach (var el in doc.RootElement.EnumerateArray())
+            {
+                string type = el.TryGetProperty("type", out var tProp) ? tProp.GetString() ?? "" : "";
+                string name = el.TryGetProperty("name", out var nProp) ? nProp.GetString() ?? "" : "";
+                if (!type.Equals("file", StringComparison.OrdinalIgnoreCase)) continue;
+
+                string ext = Path.GetExtension(name).ToLowerInvariant();
+                if (ext is not (".pllp" or ".pullpit" or ".cs")) continue;
+
+                string path = el.TryGetProperty("path", out var pProp) ? pProp.GetString() ?? name : name;
+                string dlUrl = el.TryGetProperty("download_url", out var dProp) ? dProp.GetString() ?? "" : "";
+                long size = el.TryGetProperty("size", out var sProp) && sProp.TryGetInt64(out var sz) ? sz : 0;
+
+                string cleanRawBase = rawBaseUrl.Trim().TrimEnd('/');
+                string finalRawUrl = !string.IsNullOrWhiteSpace(cleanRawBase) ? $"{cleanRawBase}/{name}" : dlUrl;
+
+                entries.Add(new GitHubRepoFileEntry
+                {
+                    Name = name,
+                    Path = path,
+                    Type = type,
+                    DownloadUrl = finalRawUrl,
+                    Size = size
+                });
+            }
+
+            return entries;
+        }
+
         private void ScanRepoAndLayoutItems()
         {
             foreach (var it in _items)
@@ -923,7 +915,6 @@ namespace SharkOSX.PullPit
             }
         }
 
-        // ================= GÓRNY PASEK, PASEK ZADAŃ I MENU START =================
         private void BuildChrome()
         {
             _topBar.Dock = DockStyle.Top;
@@ -1069,7 +1060,7 @@ namespace SharkOSX.PullPit
             AddMenuBtn("🛒 Sklep z repozytorium GitHub", () => _ = OpenGitHubRepoStoreDialogAsync());
             AddMenuBtn("👤 Użytkownicy, hasła (.txt) i foldery", OpenUsersAndPasswordsDialog);
             AddMenuBtn("🔒 Zablokuj ekran (Lock Screen)", ShowLockScreen);
-            AddMenuBtn("⚙️ Ustawienia (Czcionka, RAW, Turso)", OpenSettingsDialog);
+            AddMenuBtn("⚙️ Ustawienia (Czcionka, RAW, API)", OpenSettingsDialog);
             AddMenuBtn("📂 Otwórz aktywny folder src_repo", () =>
             {
                 string p = GetActiveRepoPath();
@@ -1100,7 +1091,6 @@ namespace SharkOSX.PullPit
             _topClockLabel.Text = DateTime.Now.ToString("ddd. d MMM  HH:mm:ss");
         }
 
-        // ================= EKRAN BLOKADY + UŻYTKOWNICY + HASŁA W TXT =================
         private void BuildLockScreen()
         {
             _lockScreen.Dock = DockStyle.Fill;
@@ -1380,7 +1370,6 @@ namespace SharkOSX.PullPit
                 RefreshSelectedDetails();
             };
 
-            // Reset / usunięcie hasła (czyści/usuwa password.txt w folderze użytkownika)
             btnResetPassTxt.Click += (_, _) =>
             {
                 string? u = lstUsers.SelectedItem?.ToString();
@@ -1448,12 +1437,11 @@ namespace SharkOSX.PullPit
             dlg.ShowDialog(this);
         }
 
-        // ================= USTAWIENIA (CZCIONKA, RAW URLS, TURSO) =================
         private void OpenSettingsDialog()
         {
             using var dlg = new Form
             {
-                Text = "SHARK OS X // Ustawienia (Czcionka, GitHub RAW, Turso)",
+                Text = "SHARK OS X // Ustawienia (Czcionka, GitHub RAW, Turso API)",
                 Size = new Size(660, 540),
                 StartPosition = FormStartPosition.CenterParent,
                 BackColor = Color.FromArgb(248, 250, 252)
@@ -1562,7 +1550,6 @@ namespace SharkOSX.PullPit
             dlg.ShowDialog(this);
         }
 
-        // ================= DŹWIĘK SYSTEMOWY =================
         [DllImport("user32.dll")]
         private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
@@ -1592,7 +1579,6 @@ namespace SharkOSX.PullPit
             }
         }
 
-        // ================= RYSOWANIE PULPITU, TAPETY AVI, LOGO ORAZ KAFELKÓW =================
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
@@ -1611,7 +1597,6 @@ namespace SharkOSX.PullPit
                 g.FillRectangle(grad, desktopRect);
             }
 
-            // Ruchoma warstwa tapety AVI / animacji tła
             if (!string.IsNullOrWhiteSpace(_localAviPath) && File.Exists(_localAviPath))
             {
                 float waveX = (float)(Math.Sin(_aviFrameTick * 0.06) * 40);
@@ -1623,17 +1608,15 @@ namespace SharkOSX.PullPit
                 }
             }
 
-            // Logo SHARK OS X z GitHub RAW w prawym górnym rogu pulpitu
-            if (_githubLogoImage != null)
+            if (_githubOsLogoImage != null)
             {
                 int logoSize = 92;
                 int lx = desktopRect.Right - logoSize - 24;
                 int ly = desktopRect.Top + 18;
-                g.DrawImage(_githubLogoImage, new Rectangle(lx, ly, logoSize, logoSize));
+                g.DrawImage(_githubOsLogoImage, new Rectangle(lx, ly, logoSize, logoSize));
             }
 
             using var titleFont = CreateActiveFont(11f, FontStyle.Bold);
-            using var subFont = CreateActiveFont(8.5f, FontStyle.Regular);
             using var badgeFont = CreateActiveFont(7.8f, FontStyle.Bold);
 
             foreach (var item in _items)
@@ -1750,7 +1733,6 @@ namespace SharkOSX.PullPit
             Invalidate();
         }
 
-        // ================= OSADZANIE OKIEN WEWNĄTRZ PULL-PIT =================
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
 
