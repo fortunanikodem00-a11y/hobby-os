@@ -1139,7 +1139,7 @@ namespace SharkOSX.PullPit
                 ForeColor = Color.FromArgb(203, 213, 225)
             };
 
-            _lockUserCombo.Location = new Point(24, 90),
+            _lockUserCombo.Location = new Point(24, 90);
             _lockUserCombo.Size = new Size(390, 28);
             _lockUserCombo.DropDownStyle = ComboBoxStyle.DropDownList;
 
