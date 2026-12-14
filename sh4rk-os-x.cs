@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -15,6 +16,19 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
+// ================= LINKI GITHUB / RAW NA GÓRZE KODU =================
+internal static class SharkRawLinks
+{
+    public const string OsLogoRawUrl = "https://github.com/fortunanikodem00-a11y/sharkos/blob/content-load/SH4RK%20OS%20logo.png?raw=true";
+    public const string StoreLogoRawUrl = "https://github.com/fortunanikodem00-a11y/sharkos/blob/content-load/pullpit-store-logo.png?raw=true";
+    public const string WallpaperAviRawUrl = "https://github.com/fortunanikodem00-a11y/sharkos/raw/refs/heads/content-load/shark-os.avi";
+    public const string FontTtfRawUrl = "https://github.com/fortunanikodem00-a11y/sharkos/raw/refs/heads/content-load/OpenMojiCOLRv0%20(1).ttf";
+
+    // Bezpośrednie czytanie zawartości repozytorium GitHub (nie JSON manifest!)
+    public const string StoreGitHubContentsApiUrl = "https://api.github.com/repos/fortunanikodem00-a11y/sh4rk-store/contents";
+public const string StoreGitHubRawBaseUrl = "https://raw.githubusercontent.com/fortunanikodem00-a11y/sh4rk-store/main";
+}
+
 namespace SharkOSX.PullPit
 {
     public sealed class LocalConfigModel
@@ -23,6 +37,29 @@ namespace SharkOSX.PullPit
         public string TursoAuthToken { get; set; } = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicm8iLCJpYXQiOjE3OTcxODc5NzcsImlkIjoiMDFhMjZmZTMtOGYwMS03MGNjLThhZDYtMjBlY2QyNmFjN2JkIiwia2lkIjoiYWgzV1pTcWEyRXFpZXoyVnVtWDBWN3VneGtqSWN3dFNLa0twMHE4TkFUYyIsInJpZCI6IjI2YjQzMDg0LTI0ZDctNGVjMS1hMWJlLTIyMGI4NjllNzNlMCJ9.iyzCWIMSLbucSV9Cee-jC3sd4E6TXUVhQ6_HLzfBNCGU4ute4eLEl5oPdb-Q_Sxc6221gtXwKakmE4K7OEWICA";
         public string GeminiApiKey { get; set; } = string.Empty;
         public bool IsMuted { get; set; } = false;
+
+        public string OsLogoRawUrl { get; set; } = SharkRawLinks.OsLogoRawUrl;
+        public string StoreLogoRawUrl { get; set; } = SharkRawLinks.StoreLogoRawUrl;
+        public string WallpaperAviRawUrl { get; set; } = SharkRawLinks.WallpaperAviRawUrl;
+        public string FontRawUrl { get; set; } = SharkRawLinks.FontTtfRawUrl;
+        public string StoreContentsApiUrl { get; set; } = SharkRawLinks.StoreGitHubContentsApiUrl;
+        public string StoreRawBaseUrl { get; set; } = SharkRawLinks.StoreGitHubRawBaseUrl;
+
+        public string SelectedFontName { get; set; } = "GitHubDefault";
+        public float FontSize { get; set; } = 9.5f;
+
+        // "Admin" = współdzielony src_repo; pozostali = users/<user>/src_repo
+        public string CurrentUser { get; set; } = "Admin";
+        public List<string> Users { get; set; } = new() { "Admin" };
+    }
+
+    public sealed class GitHubRepoFileEntry
+    {
+        public string Name { get; set; } = string.Empty;
+        public string Path { get; set; } = string.Empty;
+        public string Type { get; set; } = string.Empty;
+        public string DownloadUrl { get; set; } = string.Empty;
+        public long Size { get; set; }
     }
 
     public sealed class DesktopAppItem
@@ -50,25 +87,49 @@ namespace SharkOSX.PullPit
 
     public sealed class SharkOSXForm : Form
     {
-        private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(25) };
+        private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(30) };
 
         private readonly string _baseDir;
-        private readonly string _srcRepoPath;
+        private readonly string _sharedRepoPath;
+        private readonly string _usersRootPath;
+        private readonly string _assetsCachePath;
         private readonly string _localCfgPath;
+
         private LocalConfigModel _cfg = new();
         private Dictionary<string, string> _trustedKeysCache = new(StringComparer.OrdinalIgnoreCase);
 
         private readonly List<DesktopAppItem> _items = new();
         private readonly List<EmbeddedWindowSession> _runningApps = new();
+        private readonly List<string> _topLogs = new();
 
         private readonly System.Windows.Forms.Timer _clockTimer = new();
-        private readonly Label _topClockLabel = new();
-        private readonly Label _taskClockLabel = new();
+        private readonly System.Windows.Forms.Timer _animTimer = new();
+
+        // Logi zawsze na samej górze
+        private readonly Panel _topLogBanner = new();
+        private readonly Label _topLogLabel = new();
+
         private readonly Panel _topBar = new();
+        private readonly Label _topClockLabel = new();
+        private readonly Label _userBadgeLabel = new();
         private readonly Panel _taskbar = new();
         private readonly FlowLayoutPanel _runningAppsFlow = new();
         private readonly Panel _startMenu = new();
         private readonly Button _btnMute = new();
+
+        // Ekran blokady
+        private readonly Panel _lockScreen = new();
+        private readonly ComboBox _lockUserCombo = new();
+        private readonly TextBox _lockPassInput = new();
+        private readonly Label _lockStatusLabel = new();
+
+        // Zasoby z GitHub RAW
+        private readonly PrivateFontCollection _githubFonts = new();
+        private FontFamily? _githubFontFamily;
+        private Image? _githubOsLogoImage;
+        private Image? _githubStoreLogoImage;
+        private string? _localAviPath;
+        private int _aviFrameTick = 0;
 
         private int _scrollOffsetY = 0;
         private DesktopAppItem? _draggingItem = null;
@@ -76,11 +137,10 @@ namespace SharkOSX.PullPit
         private Point _mouseDownLocation = Point.Empty;
         private bool _isDragging = false;
 
-        // Kolorystyka SHARK OS X
-        private readonly Color _bgTop = Color.FromArgb(236, 239, 244);
-        private readonly Color _bgBottom = Color.FromArgb(216, 222, 233);
-        private readonly Color _cardFill = Color.FromArgb(245, 255, 255, 255);
-        private readonly Color _cardBorder = Color.FromArgb(160, 203, 213, 224);
+        private readonly Color _bgTop = Color.FromArgb(24, 34, 54);
+        private readonly Color _bgBottom = Color.FromArgb(15, 23, 42);
+        private readonly Color _cardFill = Color.FromArgb(235, 255, 255, 255);
+        private readonly Color _cardBorder = Color.FromArgb(190, 203, 213, 224);
         private readonly Color _inkPrimary = Color.FromArgb(30, 41, 59);
         private readonly Color _inkMuted = Color.FromArgb(100, 116, 139);
         private readonly Color _accentBlue = Color.FromArgb(37, 99, 235);
@@ -100,23 +160,37 @@ namespace SharkOSX.PullPit
 
         public SharkOSXForm()
         {
-            Text = "SHARK OS X // Pull-Pit (0 + 1 × 2 · Okna Wewnętrzne · Taskbar · .pllp · TursoDB · Gemini)";
-            Size = new Size(1280, 820);
-            MinimumSize = new Size(980, 620);
+            Text = "SHARK OS X // Pull-Pit · GitHub Repo Store · RAM Icon Check · Users · Lock";
+            Size = new Size(1340, 860);
+            MinimumSize = new Size(1020, 640);
             StartPosition = FormStartPosition.CenterScreen;
             DoubleBuffered = true;
             KeyPreview = true;
-            Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
+
+            if (!_http.DefaultRequestHeaders.UserAgent.Any())
+                _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("SharkOSX", "1.0"));
 
             _baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            _srcRepoPath = Path.Combine(_baseDir, "src_repo");
+            _sharedRepoPath = Path.Combine(_baseDir, "src_repo");
+            _usersRootPath = Path.Combine(_baseDir, "users");
+            _assetsCachePath = Path.Combine(_baseDir, "github_assets");
             _localCfgPath = Path.Combine(_baseDir, "sharkosx_cfg.json");
-            Directory.CreateDirectory(_srcRepoPath);
+
+            Directory.CreateDirectory(_sharedRepoPath);
+            Directory.CreateDirectory(_usersRootPath);
+            Directory.CreateDirectory(_assetsCachePath);
 
             LoadLocalConfig();
+            EnsureUserDirectoriesExist();
+
+            BuildTopLogBanner();
             BuildChrome();
             BuildStartMenu();
+            BuildLockScreen();
+
+            ApplyActiveFont();
             UpdateMuteButtonAppearance();
+            UpdateUserBadge();
             ScanRepoAndLayoutItems();
 
             _clockTimer.Interval = 1000;
@@ -124,8 +198,20 @@ namespace SharkOSX.PullPit
             _clockTimer.Start();
             UpdateClock();
 
+            _animTimer.Interval = 60;
+            _animTimer.Tick += (_, _) =>
+            {
+                _aviFrameTick++;
+                if (!_lockScreen.Visible)
+                    Invalidate();
+            };
+            _animTimer.Start();
+
+            LogTop("SHARK OS X uruchomiony. Pobieranie logo OS, logo sklepu, tapety AVI, czcionki i bazy Turso...");
+
             Shown += async (_, _) =>
             {
+                await LoadGitHubAssetsAsync();
                 if (!string.IsNullOrWhiteSpace(_cfg.TursoUrl) && !string.IsNullOrWhiteSpace(_cfg.TursoAuthToken))
                 {
                     await RefreshTrustedKeysFromTursoAsync(showErrors: false);
@@ -147,6 +233,78 @@ namespace SharkOSX.PullPit
             };
         }
 
+        // ================= LOGI ZAWSZE NA SAMEJ GÓRZE =================
+        private void LogTop(string message)
+        {
+            string line = $"[{DateTime.Now:HH:mm:ss}] {message}";
+            _topLogs.Insert(0, line);
+            if (_topLogs.Count > 400) _topLogs.RemoveAt(_topLogs.Count - 1);
+
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action(() => _topLogLabel.Text = "📋 " + line));
+            }
+            else
+            {
+                _topLogLabel.Text = "📋 " + line;
+            }
+        }
+
+        private void BuildTopLogBanner()
+        {
+            _topLogBanner.Dock = DockStyle.Top;
+            _topLogBanner.Height = 28;
+            _topLogBanner.BackColor = Color.FromArgb(15, 23, 42);
+            _topLogBanner.Cursor = Cursors.Hand;
+
+            _topLogLabel.Dock = DockStyle.Fill;
+            _topLogLabel.TextAlign = ContentAlignment.MiddleLeft;
+            _topLogLabel.Padding = new Padding(12, 0, 12, 0);
+            _topLogLabel.ForeColor = Color.FromArgb(56, 189, 248);
+            _topLogLabel.Font = new Font("Consolas", 8.8f, FontStyle.Bold);
+            _topLogLabel.Text = "📋 Start...";
+
+            _topLogBanner.Click += (_, _) => OpenFullLogsDialog();
+            _topLogLabel.Click += (_, _) => OpenFullLogsDialog();
+
+            _topLogBanner.Controls.Add(_topLogLabel);
+            Controls.Add(_topLogBanner);
+        }
+
+        private void OpenFullLogsDialog()
+        {
+            using var dlg = new Form
+            {
+                Text = "SHARK OS X // Wszystkie logi",
+                Size = new Size(880, 520),
+                StartPosition = FormStartPosition.CenterParent,
+                BackColor = Color.FromArgb(15, 23, 42)
+            };
+
+            var txt = new TextBox
+            {
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Both,
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(15, 23, 42),
+                ForeColor = Color.FromArgb(226, 232, 240),
+                Font = new Font("Consolas", 9.5f),
+                Text = string.Join(Environment.NewLine, _topLogs)
+            };
+
+            dlg.Controls.Add(txt);
+            dlg.ShowDialog(this);
+        }
+
+        // ================= KONFIGURACJA, UŻYTKOWNICY I HASŁA W TXT =================
+        private static string SanitizeName(string raw)
+        {
+            string s = new string(raw.Trim().Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-').ToArray());
+            return string.IsNullOrWhiteSpace(s) ? "User" : s;
+        }
+
         private void LoadLocalConfig()
         {
             try
@@ -157,10 +315,17 @@ namespace SharkOSX.PullPit
                     _cfg = JsonSerializer.Deserialize<LocalConfigModel>(json) ?? new LocalConfigModel();
                 }
             }
-            catch
+            catch (Exception ex)
             {
                 _cfg = new LocalConfigModel();
+                LogTop($"Błąd odczytu konfiguracji: {ex.Message}");
             }
+
+            if (!_cfg.Users.Any(u => u.Equals("Admin", StringComparison.OrdinalIgnoreCase)))
+                _cfg.Users.Insert(0, "Admin");
+
+            if (string.IsNullOrWhiteSpace(_cfg.CurrentUser))
+                _cfg.CurrentUser = "Admin";
         }
 
         private void SaveLocalConfig()
@@ -169,14 +334,1246 @@ namespace SharkOSX.PullPit
             File.WriteAllText(_localCfgPath, JsonSerializer.Serialize(_cfg, opts), Encoding.UTF8);
         }
 
-        // ================= WYCISZANIE DŹWIĘKU SYSTEMOWEGO =================
+        private void EnsureUserDirectoriesExist()
+        {
+            foreach (var u in _cfg.Users)
+            {
+                if (u.Equals("Admin", StringComparison.OrdinalIgnoreCase)) continue;
+                string uDir = GetUserFolderPath(u);
+                Directory.CreateDirectory(uDir);
+                Directory.CreateDirectory(Path.Combine(uDir, "src_repo"));
+                string passTxt = GetUserPasswordTxtPath(u);
+                if (!File.Exists(passTxt))
+                    File.WriteAllText(passTxt, string.Empty, Encoding.UTF8);
+            }
+        }
+
+        private string GetUserFolderPath(string username) => Path.Combine(_usersRootPath, SanitizeName(username));
+        private string GetUserPasswordTxtPath(string username) => Path.Combine(GetUserFolderPath(username), "password.txt");
+
+        private string GetActiveRepoPath()
+        {
+            // Konto Admin / wspólne pozostaje w głównym src_repo; reszta ma swoje foldery w users/<user>/src_repo
+            if (_cfg.CurrentUser.Equals("Admin", StringComparison.OrdinalIgnoreCase))
+                return _sharedRepoPath;
+
+            string userRepo = Path.Combine(GetUserFolderPath(_cfg.CurrentUser), "src_repo");
+            Directory.CreateDirectory(userRepo);
+            return userRepo;
+        }
+
+        private string? ReadUserPasswordTxt(string username)
+        {
+            if (username.Equals("Admin", StringComparison.OrdinalIgnoreCase)) return null;
+            string path = GetUserPasswordTxtPath(username);
+            if (!File.Exists(path)) return null;
+            string txt = File.ReadAllText(path, Encoding.UTF8).Trim();
+            return string.IsNullOrEmpty(txt) ? null : txt;
+        }
+
+        private void UpdateUserBadge()
+        {
+            string info = _cfg.CurrentUser.Equals("Admin", StringComparison.OrdinalIgnoreCase)
+                ? "Wspólny src_repo"
+                : $"users/{SanitizeName(_cfg.CurrentUser)}/src_repo";
+            _userBadgeLabel.Text = $"👤 {_cfg.CurrentUser} ({info})";
+        }
+
+        // ================= ZASOBY Z GITHUB RAW: LOGO OS, LOGO SKLEPU, TAPETA AVI, CZCIONKA =================
+        private async Task<Image?> DownloadImageFromRawAsync(string url, string label)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return null;
+            try
+            {
+                LogTop($"Pobieranie {label} z GitHub RAW: {url}");
+                byte[] bytes = await _http.GetByteArrayAsync(url);
+                using var ms = new MemoryStream(bytes);
+                using var img = Image.FromStream(ms);
+                LogTop($"Załadowano {label} z GitHub RAW.");
+                return new Bitmap(img);
+            }
+            catch (Exception ex)
+            {
+                LogTop($"{label} RAW niedostępne ({ex.Message}).");
+                return null;
+            }
+        }
+
+        private async Task LoadGitHubAssetsAsync()
+        {
+            var osLogo = await DownloadImageFromRawAsync(_cfg.OsLogoRawUrl, "logo SHARK OS X");
+            if (osLogo != null) { _githubOsLogoImage?.Dispose(); _githubOsLogoImage = osLogo; }
+
+            var storeLogo = await DownloadImageFromRawAsync(_cfg.StoreLogoRawUrl, "logo sklepu");
+            if (storeLogo != null) { _githubStoreLogoImage?.Dispose(); _githubStoreLogoImage = storeLogo; }
+
+            if (!string.IsNullOrWhiteSpace(_cfg.WallpaperAviRawUrl))
+            {
+                try
+                {
+                    LogTop($"Pobieranie tapety AVI z GitHub RAW: {_cfg.WallpaperAviRawUrl}");
+                    byte[] aviBytes = await _http.GetByteArrayAsync(_cfg.WallpaperAviRawUrl);
+                    string aviFile = Path.Combine(_assetsCachePath, "wallpaper.avi");
+                    await File.WriteAllBytesAsync(aviFile, aviBytes);
+                    _localAviPath = aviFile;
+                    LogTop($"Tapeta AVI pobrana ({aviBytes.Length / 1024} KB).");
+                }
+                catch (Exception ex)
+                {
+                    LogTop($"Tapeta AVI RAW niedostępna ({ex.Message}) — aktywna tapeta awaryjna.");
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(_cfg.FontRawUrl))
+            {
+                try
+                {
+                    LogTop($"Pobieranie czcionki z GitHub RAW: {_cfg.FontRawUrl}");
+                    byte[] fontBytes = await _http.GetByteArrayAsync(_cfg.FontRawUrl);
+                    string fontFile = Path.Combine(_assetsCachePath, "GitHubFont.ttf");
+                    await File.WriteAllBytesAsync(fontFile, fontBytes);
+                    _githubFonts.AddFontFile(fontFile);
+                    _githubFontFamily = _githubFonts.Families.FirstOrDefault();
+                    if (_githubFontFamily != null)
+                    {
+                        ApplyActiveFont();
+                        LogTop($"Czcionka z GitHub RAW aktywna: {_githubFontFamily.Name}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogTop($"Czcionka RAW niedostępna ({ex.Message}) — użyto systemowej.");
+                }
+            }
+
+            Invalidate();
+        }
+
+        private Font CreateActiveFont(float? customSize = null, FontStyle style = FontStyle.Regular)
+        {
+            float size = customSize ?? _cfg.FontSize;
+            try
+            {
+                if (_cfg.SelectedFontName.Equals("GitHubDefault", StringComparison.OrdinalIgnoreCase) && _githubFontFamily != null)
+                    return new Font(_githubFontFamily, size, style);
+
+                if (!string.IsNullOrWhiteSpace(_cfg.SelectedFontName) &&
+                    !_cfg.SelectedFontName.Equals("GitHubDefault", StringComparison.OrdinalIgnoreCase))
+                    return new Font(_cfg.SelectedFontName, size, style);
+            }
+            catch { }
+
+            return new Font("Segoe UI", size, style);
+        }
+
+        private void ApplyActiveFont()
+        {
+            using var f = CreateActiveFont();
+            Font = new Font(f.FontFamily, _cfg.FontSize, FontStyle.Regular);
+            Invalidate();
+        }
+
+        // ================= SKLEP PRZEZ CZYTANIE PLIKÓW GITHUBA + LOGO SKLEPU + IKONY W RAM =================
+        private async Task OpenGitHubRepoStoreDialogAsync()
+        {
+            if (_githubStoreLogoImage == null && !string.IsNullOrWhiteSpace(_cfg.StoreLogoRawUrl))
+            {
+                _githubStoreLogoImage = await DownloadImageFromRawAsync(_cfg.StoreLogoRawUrl, "logo sklepu");
+            }
+
+            using var dlg = new Form
+            {
+                Text = "SHARK OS X // Sklep z repozytorium GitHub (bez JSON · ikony w RAM)",
+                Size = new Size(820, 560),
+                StartPosition = FormStartPosition.CenterParent,
+                BackColor = Color.FromArgb(248, 250, 252)
+            };
+
+            var pnlHeader = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 64,
+                BackColor = Color.FromArgb(15, 23, 42),
+                Padding = new Padding(12, 8, 12, 8)
+            };
+
+            var picStoreLogo = new PictureBox
+            {
+                Size = new Size(46, 46),
+                Location = new Point(12, 9),
+                SizeMode = PictureBoxSizeMode.Zoom,
+                Image = _githubStoreLogoImage
+            };
+
+            var lblStoreTitle = new Label
+            {
+                Text = "SKLEP GITHUB RAW — bezpośredni odczyt plików z repozytorium",
+                Location = new Point(68, 10),
+                Size = new Size(680, 22),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold)
+            };
+
+            var lblStoreSub = new Label
+            {
+                Text = "Paczki .pllp / .pullpit i .cs są sprawdzane w RAM bez zapisywania całego archiwum na dysk",
+                Location = new Point(68, 33),
+                Size = new Size(710, 20),
+                ForeColor = Color.FromArgb(148, 163, 184),
+                Font = new Font("Segoe UI", 8.5f)
+            };
+
+            pnlHeader.Controls.AddRange(new Control[] { picStoreLogo, lblStoreTitle, lblStoreSub });
+
+            var lblApi = new Label { Text = "GitHub Contents API:", Location = new Point(16, 76), Size = new Size(135, 24) };
+            var txtApiUrl = new TextBox { Text = _cfg.StoreContentsApiUrl, Location = new Point(155, 74), Size = new Size(495, 26) };
+
+            var btnScanRepo = new Button
+            {
+                Text = "🔍 Czytaj GitHub",
+                Location = new Point(658, 73),
+                Size = new Size(134, 28),
+                BackColor = _accentBlue,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat
+            };
+
+            var lblRawBase = new Label { Text = "RAW Base URL:", Location = new Point(16, 106), Size = new Size(135, 24) };
+            var txtRawBase = new TextBox { Text = _cfg.StoreRawBaseUrl, Location = new Point(155, 104), Size = new Size(637, 26) };
+
+            var lv = new ListView
+            {
+                Location = new Point(16, 138),
+                Size = new Size(776, 290),
+                View = View.Details,
+                FullRowSelect = true,
+                GridLines = true
+            };
+            lv.Columns.Add("Plik w repozytorium", 260);
+            lv.Columns.Add("Rozmiar (B)", 100);
+            lv.Columns.Add("Ikona (RAM)", 150);
+            lv.Columns.Add("RAW Download URL", 250);
+
+            var picRamIcon = new PictureBox
+            {
+                Location = new Point(16, 438),
+                Size = new Size(64, 64),
+                BorderStyle = BorderStyle.FixedSingle,
+                SizeMode = PictureBoxSizeMode.Zoom,
+                BackColor = Color.White
+            };
+
+            var btnCheckIconRam = new Button
+            {
+                Text = "⚡ Sprawdź ikonę w RAM",
+                Location = new Point(92, 450),
+                Size = new Size(190, 40),
+                BackColor = _warnAmber,
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                FlatStyle = FlatStyle.Flat
+            };
+
+            var btnInstallToRepo = new Button
+            {
+                Text = "⬇️ Pobierz do aktywnego src_repo",
+                Location = new Point(292, 450),
+                Size = new Size(230, 40),
+                BackColor = _trustGreen,
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                FlatStyle = FlatStyle.Flat
+            };
+
+            List<GitHubRepoFileEntry> repoEntries = new();
+            Dictionary<string, byte[]> ramDownloadedCache = new(StringComparer.OrdinalIgnoreCase);
+
+            string ResolveRawUrl(string fileName, string? apiDownloadUrl)
+            {
+                string rawBase = txtRawBase.Text.Trim().TrimEnd('/');
+                if (!string.IsNullOrWhiteSpace(rawBase))
+                    return $"{rawBase}/{fileName}";
+                return apiDownloadUrl ?? string.Empty;
+            }
+
+            // Rozpakowuje paczkę w RAM i szuka app/icon/*.png bez zapisywania na dysk
+            Image? ExtractIconFromPackageInRam(byte[] zipBytes)
+            {
+                using var ms = new MemoryStream(zipBytes, writable: false);
+                using var zip = new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: false);
+                var iconEntry = zip.Entries.FirstOrDefault(e =>
+                    (e.FullName.StartsWith("app/icon/", StringComparison.OrdinalIgnoreCase) ||
+                     e.FullName.StartsWith("app\\icon\\", StringComparison.OrdinalIgnoreCase)) &&
+                    e.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
+
+                if (iconEntry == null) return null;
+
+                using var entryStream = iconEntry.Open();
+                using var imgMem = new MemoryStream();
+                entryStream.CopyTo(imgMem);
+                imgMem.Position = 0;
+                using var tmpImg = Image.FromStream(imgMem);
+                return new Bitmap(tmpImg);
+            }
+
+            async Task FetchGitHubDirectoryAsync()
+            {
+                _cfg.StoreContentsApiUrl = txtApiUrl.Text.Trim();
+                _cfg.StoreRawBaseUrl = txtRawBase.Text.Trim();
+                SaveLocalConfig();
+
+                lv.Items.Clear();
+                repoEntries.Clear();
+
+                try
+                {
+                    LogTop($"Czytanie plików z GitHub API: {_cfg.StoreContentsApiUrl}");
+                    string json = await _http.GetStringAsync(_cfg.StoreContentsApiUrl);
+                    using var doc = JsonDocument.Parse(json);
+
+                    foreach (var el in doc.RootElement.EnumerateArray())
+                    {
+                        string type = el.TryGetProperty("type", out var tProp) ? tProp.GetString() ?? "" : "";
+                        string name = el.TryGetProperty("name", out var nProp) ? nProp.GetString() ?? "" : "";
+                        if (!type.Equals("file", StringComparison.OrdinalIgnoreCase)) continue;
+
+                        string ext = Path.GetExtension(name).ToLowerInvariant();
+                        if (ext is not (".pllp" or ".pullpit" or ".cs")) continue;
+
+                        string path = el.TryGetProperty("path", out var pProp) ? pProp.GetString() ?? name : name;
+                        string dlUrl = el.TryGetProperty("download_url", out var dProp) ? dProp.GetString() ?? "" : "";
+                        long size = el.TryGetProperty("size", out var sProp) && sProp.TryGetInt64(out var sz) ? sz : 0;
+
+                        string finalRawUrl = ResolveRawUrl(name, dlUrl);
+
+                        var entry = new GitHubRepoFileEntry
+                        {
+                            Name = name,
+                            Path = path,
+                            Type = type,
+                            DownloadUrl = finalRawUrl,
+                            Size = size
+                        };
+                        repoEntries.Add(entry);
+
+                        var item = new ListViewItem(name);
+                        item.SubItems.Add(size.ToString());
+                        item.SubItems.Add(ext is ".pllp" or ".pullpit" ? "Gotowe do sprawdzenia w RAM" : "Skrypt .cs (brak paczki)");
+                        item.SubItems.Add(finalRawUrl);
+                        item.Tag = entry;
+                        lv.Items.Add(item);
+                    }
+
+                    LogTop($"Znaleziono {repoEntries.Count} paczek/skryptów bezpośrednio w repozytorium GitHub.");
+                }
+                catch (Exception ex)
+                {
+                    LogTop($"Błąd odczytu repozytorium GitHub: {ex.Message}");
+                    MessageBox.Show($"Nie udało się odczytać plików z GitHub:\n{ex.Message}", "SHARK OS X // GitHub Store");
+                }
+            }
+
+            btnScanRepo.Click += async (_, _) => await FetchGitHubDirectoryAsync();
+
+            btnCheckIconRam.Click += async (_, _) =>
+            {
+                if (lv.SelectedItems.Count == 0) return;
+                var selectedItem = lv.SelectedItems[0];
+                var entry = (GitHubRepoFileEntry)selectedItem.Tag!;
+
+                try
+                {
+                    if (!ramDownloadedCache.TryGetValue(entry.DownloadUrl, out byte[]? bytes))
+                    {
+                        LogTop($"Pobieranie '{entry.Name}' do pamięci RAM (bez zapisu na dysk)...");
+                        bytes = await _http.GetByteArrayAsync(entry.DownloadUrl);
+                        ramDownloadedCache[entry.DownloadUrl] = bytes;
+                    }
+
+                    string ext = Path.GetExtension(entry.Name).ToLowerInvariant();
+                    if (ext is ".pllp" or ".pullpit")
+                    {
+                        var icon = ExtractIconFromPackageInRam(bytes);
+                        picRamIcon.Image?.Dispose();
+                        picRamIcon.Image = icon;
+                        selectedItem.SubItems[2].Text = icon != null ? "✓ Ikona OK (w RAM)" : "Brak app/icon/*.png";
+                        LogTop($"Sprawdzono ikonę '{entry.Name}' w RAM: {(icon != null ? "znaleziono" : "brak")}.");
+                    }
+                    else
+                    {
+                        selectedItem.SubItems[2].Text = "Plik .cs (bez ikony ZIP)";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogTop($"Błąd sprawdzania w RAM '{entry.Name}': {ex.Message}");
+                    MessageBox.Show($"Błąd sprawdzania paczki w RAM:\n{ex.Message}", "SHARK OS X // RAM Check");
+                }
+            };
+
+            btnInstallToRepo.Click += async (_, _) =>
+            {
+                if (lv.SelectedItems.Count == 0) return;
+                var entry = (GitHubRepoFileEntry)lv.SelectedItems[0].Tag!;
+                string destDir = GetActiveRepoPath();
+                string destFile = Path.Combine(destDir, entry.Name);
+
+                try
+                {
+                    if (!ramDownloadedCache.TryGetValue(entry.DownloadUrl, out byte[]? bytes))
+                    {
+                        LogTop($"Pobieranie '{entry.Name}' z GitHub RAW...");
+                        bytes = await _http.GetByteArrayAsync(entry.DownloadUrl);
+                    }
+
+                    await File.WriteAllBytesAsync(destFile, bytes);
+                    LogTop($"Zapisano '{entry.Name}' do {destDir}");
+                    ScanRepoAndLayoutItems();
+                    MessageBox.Show($"Pobrano '{entry.Name}' do:\n{destFile}", "SHARK OS X // Sklep");
+                }
+                catch (Exception ex)
+                {
+                    LogTop($"Błąd pobierania '{entry.Name}': {ex.Message}");
+                    MessageBox.Show($"Błąd pobierania:\n{ex.Message}", "SHARK OS X // Błąd");
+                }
+            };
+
+            dlg.Controls.AddRange(new Control[]
+            {
+                pnlHeader, lblApi, txtApiUrl, btnScanRepo, lblRawBase, txtRawBase,
+                lv, picRamIcon, btnCheckIconRam, btnInstallToRepo
+            });
+
+            _ = FetchGitHubDirectoryAsync();
+            dlg.ShowDialog(this);
+        }
+
+        // ================= TURSO (ZAUFANI TWÓRCY) =================
+        private async Task RefreshTrustedKeysFromTursoAsync(bool showErrors)
+        {
+            if (string.IsNullOrWhiteSpace(_cfg.TursoUrl) || string.IsNullOrWhiteSpace(_cfg.TursoAuthToken))
+            {
+                if (showErrors)
+                    MessageBox.Show("Uzupełnij URL oraz Auth Token bazy Turso w Ustawieniach.", "SHARK OS X // Turso");
+                return;
+            }
+
+            try
+            {
+                string endpoint = _cfg.TursoUrl.Trim().TrimEnd('/');
+                if (!endpoint.EndsWith("/v2/pipeline", StringComparison.OrdinalIgnoreCase))
+                    endpoint += "/v2/pipeline";
+
+                var payload = new
+                {
+                    requests = new object[]
+                    {
+                        new { type = "execute", stmt = new { sql = "CREATE TABLE IF NOT EXISTS trusted_authors (sign_key TEXT PRIMARY KEY, author_name TEXT NOT NULL)" } },
+                        new { type = "execute", stmt = new { sql = "SELECT sign_key, author_name FROM trusted_authors" } },
+                        new { type = "close" }
+                    }
+                };
+
+                string jsonPayload = JsonSerializer.Serialize(payload);
+                using var req = new HttpRequestMessage(HttpMethod.Post, endpoint);
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _cfg.TursoAuthToken.Trim());
+                req.Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
+
+                using var resp = await _http.SendAsync(req);
+                string respText = await resp.Content.ReadAsStringAsync();
+
+                if (!resp.IsSuccessStatusCode)
+                    throw new InvalidOperationException($"HTTP {(int)resp.StatusCode}: {respText}");
+
+                var newCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                using var doc = JsonDocument.Parse(respText);
+                if (doc.RootElement.TryGetProperty("results", out var resultsArr) && resultsArr.GetArrayLength() >= 2)
+                {
+                    var selectRes = resultsArr[1];
+                    if (selectRes.TryGetProperty("response", out var rObj) &&
+                        rObj.TryGetProperty("result", out var resObj) &&
+                        resObj.TryGetProperty("rows", out var rowsArr))
+                    {
+                        foreach (var row in rowsArr.EnumerateArray())
+                        {
+                            if (row.GetArrayLength() >= 2)
+                            {
+                                string? keyVal = row[0].TryGetProperty("value", out var kV) ? kV.GetString() : null;
+                                string? nameVal = row[1].TryGetProperty("value", out var nV) ? nV.GetString() : null;
+                                if (!string.IsNullOrWhiteSpace(keyVal) && !string.IsNullOrWhiteSpace(nameVal))
+                                    newCache[keyVal.Trim()] = nameVal.Trim();
+                            }
+                        }
+                    }
+                }
+
+                _trustedKeysCache = newCache;
+                LogTop($"Zsynchronizowano {_trustedKeysCache.Count} zaufanych kluczy z bazy Turso.");
+            }
+            catch (Exception ex)
+            {
+                LogTop($"Błąd Turso: {ex.Message}");
+                if (showErrors)
+                    MessageBox.Show($"Błąd połączenia z bazą Turso:\n{ex.Message}", "SHARK OS X // Błąd Turso");
+            }
+        }
+
+        // ================= SKANOWANIE AKTYWNEGO REPOZYTORIUM =================
+        private void ScanRepoAndLayoutItems()
+        {
+            foreach (var it in _items)
+                it.CustomIcon?.Dispose();
+            _items.Clear();
+
+            string activeRepo = GetActiveRepoPath();
+            if (!Directory.Exists(activeRepo))
+                Directory.CreateDirectory(activeRepo);
+
+            var files = Directory.GetFiles(activeRepo, "*.*", SearchOption.TopDirectoryOnly)
+                .Where(f =>
+                {
+                    string ext = Path.GetExtension(f).ToLowerInvariant();
+                    return ext is ".cs" or ".pllp" or ".pullpit";
+                })
+                .OrderBy(f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            foreach (var file in files)
+            {
+                string ext = Path.GetExtension(file).ToLowerInvariant();
+                bool isPkg = ext is ".pllp" or ".pullpit";
+                string title = Path.GetFileNameWithoutExtension(file);
+                string authorKey = string.Empty;
+                Image? icon = null;
+
+                if (isPkg)
+                {
+                    TryReadPackageMetadata(file, out authorKey, out icon);
+                }
+
+                _trustedKeysCache.TryGetValue(authorKey, out string? trustedName);
+
+                _items.Add(new DesktopAppItem
+                {
+                    SourcePath = file,
+                    Title = title,
+                    IsPackage = isPkg,
+                    AuthorKey = authorKey,
+                    TrustedAuthorName = trustedName ?? string.Empty,
+                    CustomIcon = icon
+                });
+            }
+
+            LayoutDesktopIcons();
+            LogTop($"Skan '{activeRepo}': {_items.Count} pozycji.");
+            Invalidate();
+        }
+
+        private static void TryReadPackageMetadata(string pkgPath, out string authorKey, out Image? icon)
+        {
+            authorKey = string.Empty;
+            icon = null;
+
+            try
+            {
+                using var zip = ZipFile.OpenRead(pkgPath);
+                var keyEntry = zip.Entries.FirstOrDefault(e =>
+                    !e.FullName.Contains('/') &&
+                    !e.FullName.Contains('\\') &&
+                    e.Name.EndsWith(".keypullozetext", StringComparison.OrdinalIgnoreCase));
+
+                if (keyEntry != null)
+                {
+                    using var sr = new StreamReader(keyEntry.Open(), Encoding.UTF8);
+                    authorKey = sr.ReadToEnd().Trim();
+                }
+
+                var iconEntry = zip.Entries.FirstOrDefault(e =>
+                    (e.FullName.StartsWith("app/icon/", StringComparison.OrdinalIgnoreCase) ||
+                     e.FullName.StartsWith("app\\icon\\", StringComparison.OrdinalIgnoreCase)) &&
+                    e.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
+
+                if (iconEntry != null)
+                {
+                    using var es = iconEntry.Open();
+                    using var ms = new MemoryStream();
+                    es.CopyTo(ms);
+                    ms.Position = 0;
+                    using var tmp = Image.FromStream(ms);
+                    icon = new Bitmap(tmp);
+                }
+            }
+            catch { }
+        }
+
+        private void LayoutDesktopIcons()
+        {
+            int startX = 28;
+            int startY = 82 - _scrollOffsetY;
+            int cellW = 128;
+            int cellH = 126;
+            int usableW = Math.Max(320, ClientSize.Width - 48);
+            int cols = Math.Max(1, usableW / cellW);
+
+            for (int i = 0; i < _items.Count; i++)
+            {
+                int r = i / cols;
+                int c = i % cols;
+                _items[i].Bounds = new Rectangle(startX + c * cellW, startY + r * cellH, 108, 108);
+            }
+        }
+
+        // ================= GÓRNY PASEK, PASEK ZADAŃ I MENU START =================
+        private void BuildChrome()
+        {
+            _topBar.Dock = DockStyle.Top;
+            _topBar.Height = 36;
+            _topBar.BackColor = Color.FromArgb(241, 245, 249);
+            _topBar.Padding = new Padding(12, 0, 12, 0);
+
+            var lblBrand = new Label
+            {
+                Text = "🦈 SHARK OS X",
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                ForeColor = _inkPrimary,
+                AutoSize = true,
+                Location = new Point(14, 8)
+            };
+
+            _userBadgeLabel.Font = new Font("Segoe UI", 8.8f, FontStyle.Bold);
+            _userBadgeLabel.ForeColor = _accentBlue;
+            _userBadgeLabel.AutoSize = true;
+            _userBadgeLabel.Location = new Point(165, 10);
+
+            var btnLockTop = new Button
+            {
+                Text = "🔒 Zablokuj",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(226, 232, 240),
+                ForeColor = _inkPrimary,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                Size = new Size(92, 24),
+                Location = new Point(460, 6),
+                Cursor = Cursors.Hand
+            };
+            btnLockTop.FlatAppearance.BorderSize = 0;
+            btnLockTop.Click += (_, _) => ShowLockScreen();
+
+            _topClockLabel.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            _topClockLabel.ForeColor = _inkPrimary;
+            _topClockLabel.AutoSize = true;
+            _topClockLabel.Location = new Point(Width - 220, 10);
+            _topClockLabel.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+
+            _topBar.Controls.AddRange(new Control[] { lblBrand, _userBadgeLabel, btnLockTop, _topClockLabel });
+            Controls.Add(_topBar);
+
+            _taskbar.Dock = DockStyle.Bottom;
+            _taskbar.Height = 48;
+            _taskbar.BackColor = Color.FromArgb(241, 245, 249);
+            _taskbar.Padding = new Padding(10, 6, 10, 6);
+
+            var btnStart = new Button
+            {
+                Text = "🦈 Start",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = _accentBlue,
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Size = new Size(88, 34),
+                Location = new Point(10, 7),
+                Cursor = Cursors.Hand
+            };
+            btnStart.FlatAppearance.BorderSize = 0;
+            btnStart.Click += (_, _) => ToggleStartMenu();
+
+            var btnRefresh = new Button
+            {
+                Text = "↻",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.White,
+                ForeColor = _inkPrimary,
+                Font = new Font("Segoe UI", 11f, FontStyle.Bold),
+                Size = new Size(36, 34),
+                Location = new Point(104, 7),
+                Cursor = Cursors.Hand
+            };
+            btnRefresh.FlatAppearance.BorderSize = 0;
+            btnRefresh.Click += (_, _) => ScanRepoAndLayoutItems();
+
+            var btnStore = new Button
+            {
+                Text = "🛒 Sklep GitHub",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(15, 23, 42),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
+                Size = new Size(118, 34),
+                Location = new Point(146, 7),
+                Cursor = Cursors.Hand
+            };
+            btnStore.FlatAppearance.BorderSize = 0;
+            btnStore.Click += async (_, _) => await OpenGitHubRepoStoreDialogAsync();
+
+            _runningAppsFlow.Location = new Point(272, 7);
+            _runningAppsFlow.Size = new Size(Math.Max(200, Width - 420), 34);
+            _runningAppsFlow.FlowDirection = FlowDirection.LeftToRight;
+            _runningAppsFlow.WrapContents = false;
+            _runningAppsFlow.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
+
+            _btnMute.FlatStyle = FlatStyle.Flat;
+            _btnMute.Size = new Size(92, 34);
+            _btnMute.Location = new Point(Width - 106, 7);
+            _btnMute.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnMute.Cursor = Cursors.Hand;
+            _btnMute.FlatAppearance.BorderSize = 0;
+            _btnMute.Click += (_, _) => ToggleSystemMute();
+
+            _taskbar.Controls.AddRange(new Control[] { btnStart, btnRefresh, btnStore, _runningAppsFlow, _btnMute });
+            Controls.Add(_taskbar);
+        }
+
+        private void BuildStartMenu()
+        {
+            _startMenu.Size = new Size(330, 390);
+            _startMenu.BackColor = Color.White;
+            _startMenu.BorderStyle = BorderStyle.FixedSingle;
+            _startMenu.Visible = false;
+
+            int y = 12;
+            void AddMenuBtn(string text, Action onClick)
+            {
+                var b = new Button
+                {
+                    Text = text,
+                    FlatStyle = FlatStyle.Flat,
+                    BackColor = Color.FromArgb(248, 250, 252),
+                    ForeColor = _inkPrimary,
+                    Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                    TextAlign = ContentAlignment.MiddleLeft,
+                    Padding = new Padding(10, 0, 0, 0),
+                    Size = new Size(302, 38),
+                    Location = new Point(12, y),
+                    Cursor = Cursors.Hand
+                };
+                b.FlatAppearance.BorderSize = 0;
+                b.Click += (_, _) =>
+                {
+                    _startMenu.Visible = false;
+                    onClick();
+                };
+                _startMenu.Controls.Add(b);
+                y += 44;
+            }
+
+            AddMenuBtn("🛒 Sklep z repozytorium GitHub", () => _ = OpenGitHubRepoStoreDialogAsync());
+            AddMenuBtn("👤 Użytkownicy, hasła (.txt) i foldery", OpenUsersAndPasswordsDialog);
+            AddMenuBtn("🔒 Zablokuj ekran (Lock Screen)", ShowLockScreen);
+            AddMenuBtn("⚙️ Ustawienia (Czcionka, RAW, Turso)", OpenSettingsDialog);
+            AddMenuBtn("📂 Otwórz aktywny folder src_repo", () =>
+            {
+                string p = GetActiveRepoPath();
+                Directory.CreateDirectory(p);
+                Process.Start("explorer.exe", p);
+            });
+            AddMenuBtn("📋 Pokaż wszystkie logi", OpenFullLogsDialog);
+            AddMenuBtn("⏻ Wyjdź z SHARK OS X", Close);
+
+            Controls.Add(_startMenu);
+            _startMenu.BringToFront();
+        }
+
+        private void ToggleStartMenu()
+        {
+            if (_startMenu.Visible)
+            {
+                _startMenu.Visible = false;
+                return;
+            }
+            _startMenu.Location = new Point(12, ClientSize.Height - _taskbar.Height - _startMenu.Height - 8);
+            _startMenu.Visible = true;
+            _startMenu.BringToFront();
+        }
+
+        private void UpdateClock()
+        {
+            _topClockLabel.Text = DateTime.Now.ToString("ddd. d MMM  HH:mm:ss");
+        }
+
+        // ================= EKRAN BLOKADY + UŻYTKOWNICY + HASŁA W TXT =================
+        private void BuildLockScreen()
+        {
+            _lockScreen.Dock = DockStyle.Fill;
+            _lockScreen.BackColor = Color.FromArgb(15, 23, 42);
+            _lockScreen.Visible = false;
+
+            var card = new Panel
+            {
+                Size = new Size(440, 290),
+                BackColor = Color.FromArgb(30, 41, 59)
+            };
+
+            void CenterCard()
+            {
+                card.Location = new Point(
+                    Math.Max(0, (_lockScreen.Width - card.Width) / 2),
+                    Math.Max(0, (_lockScreen.Height - card.Height) / 2)
+                );
+            }
+            _lockScreen.Resize += (_, _) => CenterCard();
+
+            var lblLockTitle = new Label
+            {
+                Text = "🔒 SHARK OS X — EKRAN BLOKADY",
+                Location = new Point(24, 22),
+                Size = new Size(390, 28),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 12f, FontStyle.Bold)
+            };
+
+            var lblUser = new Label
+            {
+                Text = "Użytkownik:",
+                Location = new Point(24, 66),
+                Size = new Size(120, 22),
+                ForeColor = Color.FromArgb(203, 213, 225)
+            };
+
+            _lockUserCombo.Location = new Point(24, 90),
+            _lockUserCombo.Size = new Size(390, 28);
+            _lockUserCombo.DropDownStyle = ComboBoxStyle.DropDownList;
+
+            var lblPass = new Label
+            {
+                Text = "Hasło (opcjonalne — puste jeśli brak w password.txt):",
+                Location = new Point(24, 128),
+                Size = new Size(390, 22),
+                ForeColor = Color.FromArgb(203, 213, 225)
+            };
+
+            _lockPassInput.Location = new Point(24, 152);
+            _lockPassInput.Size = new Size(390, 28);
+            _lockPassInput.UseSystemPasswordChar = true;
+
+            _lockStatusLabel.Location = new Point(24, 188);
+            _lockStatusLabel.Size = new Size(390, 24);
+            _lockStatusLabel.ForeColor = Color.FromArgb(251, 191, 36);
+            _lockStatusLabel.Font = new Font("Segoe UI", 8.8f, FontStyle.Bold);
+
+            var btnUnlock = new Button
+            {
+                Text = "🔓 Odblokuj / Zaloguj",
+                Location = new Point(24, 222),
+                Size = new Size(390, 38),
+                BackColor = _accentBlue,
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                FlatStyle = FlatStyle.Flat,
+                Cursor = Cursors.Hand
+            };
+            btnUnlock.FlatAppearance.BorderSize = 0;
+
+            void TryUnlock()
+            {
+                string selectedUser = _lockUserCombo.SelectedItem?.ToString() ?? "Admin";
+                string? expectedPass = ReadUserPasswordTxt(selectedUser);
+
+                if (expectedPass != null && _lockPassInput.Text != expectedPass)
+                {
+                    _lockStatusLabel.Text = "Nieprawidłowe hasło dla wybranego użytkownika!";
+                    LogTop($"Nieudana próba logowania na użytkownika '{selectedUser}'.");
+                    return;
+                }
+
+                _cfg.CurrentUser = selectedUser;
+                SaveLocalConfig();
+                UpdateUserBadge();
+                ScanRepoAndLayoutItems();
+
+                _lockPassInput.Clear();
+                _lockStatusLabel.Text = string.Empty;
+                _lockScreen.Visible = false;
+                LogTop($"Zalogowano jako '{_cfg.CurrentUser}'.");
+            }
+
+            btnUnlock.Click += (_, _) => TryUnlock();
+            _lockPassInput.KeyDown += (_, e) =>
+            {
+                if (e.KeyCode == Keys.Enter) { TryUnlock(); e.SuppressKeyPress = true; }
+            };
+
+            card.Controls.AddRange(new Control[]
+            {
+                lblLockTitle, lblUser, _lockUserCombo, lblPass, _lockPassInput, _lockStatusLabel, btnUnlock
+            });
+            _lockScreen.Controls.Add(card);
+            Controls.Add(_lockScreen);
+        }
+
+        private void ShowLockScreen()
+        {
+            _lockUserCombo.Items.Clear();
+            foreach (var u in _cfg.Users)
+                _lockUserCombo.Items.Add(u);
+
+            int idx = _cfg.Users.FindIndex(u => u.Equals(_cfg.CurrentUser, StringComparison.OrdinalIgnoreCase));
+            _lockUserCombo.SelectedIndex = idx >= 0 ? idx : 0;
+            _lockPassInput.Clear();
+            _lockStatusLabel.Text = string.Empty;
+
+            _lockScreen.Visible = true;
+            _lockScreen.BringToFront();
+            _lockPassInput.Focus();
+            LogTop("Ekran blokady aktywny.");
+        }
+
+        private void OpenUsersAndPasswordsDialog()
+        {
+            EnsureUserDirectoriesExist();
+
+            using var dlg = new Form
+            {
+                Text = "SHARK OS X // Użytkownicy, foldery i hasła (.txt)",
+                Size = new Size(740, 470),
+                StartPosition = FormStartPosition.CenterParent,
+                BackColor = Color.FromArgb(248, 250, 252)
+            };
+
+            var lstUsers = new ListBox
+            {
+                Location = new Point(16, 18),
+                Size = new Size(210, 320),
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold)
+            };
+
+            var lblUserDetails = new Label
+            {
+                Location = new Point(244, 18),
+                Size = new Size(465, 95),
+                ForeColor = _inkPrimary,
+                Font = new Font("Segoe UI", 9f)
+            };
+
+            var lblPassSet = new Label
+            {
+                Text = "Hasło (opcjonalne — zapisywane w password.txt):",
+                Location = new Point(244, 122),
+                Size = new Size(465, 22)
+            };
+
+            var txtNewPass = new TextBox
+            {
+                Location = new Point(244, 146),
+                Size = new Size(310, 28)
+            };
+
+            var btnSavePassTxt = new Button
+            {
+                Text = "💾 Zapisz w .txt",
+                Location = new Point(562, 145),
+                Size = new Size(146, 30),
+                BackColor = _accentBlue,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat
+            };
+
+            var btnResetPassTxt = new Button
+            {
+                Text = "🗑️ Usuń / Resetuj hasło (.txt)",
+                Location = new Point(244, 186),
+                Size = new Size(220, 34),
+                BackColor = _warnAmber,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat
+            };
+
+            var btnOpenUserFolder = new Button
+            {
+                Text = "📂 Otwórz folder użytkownika",
+                Location = new Point(472, 186),
+                Size = new Size(236, 34),
+                BackColor = Color.FromArgb(226, 232, 240),
+                ForeColor = _inkPrimary,
+                FlatStyle = FlatStyle.Flat
+            };
+
+            var txtAddUser = new TextBox
+            {
+                PlaceholderText = "Nowy użytkownik...",
+                Location = new Point(244, 248),
+                Size = new Size(310, 28)
+            };
+
+            var btnAddUser = new Button
+            {
+                Text = "➕ Dodaj użytkownika",
+                Location = new Point(562, 247),
+                Size = new Size(146, 30),
+                BackColor = _trustGreen,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat
+            };
+
+            var btnSwitchUser = new Button
+            {
+                Text = "✔ Przełącz na wybranego użytkownika",
+                Location = new Point(244, 296),
+                Size = new Size(464, 42),
+                BackColor = Color.FromArgb(15, 23, 42),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                FlatStyle = FlatStyle.Flat
+            };
+
+            void ReloadList()
+            {
+                lstUsers.Items.Clear();
+                foreach (var u in _cfg.Users)
+                    lstUsers.Items.Add(u);
+                if (lstUsers.Items.Count > 0)
+                    lstUsers.SelectedIndex = 0;
+            }
+
+            void RefreshSelectedDetails()
+            {
+                string? u = lstUsers.SelectedItem?.ToString();
+                if (string.IsNullOrWhiteSpace(u)) return;
+
+                if (u.Equals("Admin", StringComparison.OrdinalIgnoreCase))
+                {
+                    lblUserDetails.Text =
+                        "Konto: Admin (Współdzielone)\n" +
+                        $"Folder repozytorium: {_sharedRepoPath}\n" +
+                        "Brak osobnego password.txt (konto wspólne/admin).";
+                    txtNewPass.Enabled = false;
+                    btnSavePassTxt.Enabled = false;
+                    btnResetPassTxt.Enabled = false;
+                    txtNewPass.Text = string.Empty;
+                }
+                else
+                {
+                    string folder = GetUserFolderPath(u);
+                    string passFile = GetUserPasswordTxtPath(u);
+                    string? currentPass = ReadUserPasswordTxt(u);
+                    lblUserDetails.Text =
+                        $"Użytkownik: {u}\n" +
+                        $"Folder: {folder}\n" +
+                        $"Plik hasła: {passFile}\n" +
+                        $"Status hasła: {(currentPass == null ? "BRAK (logowanie bez hasła)" : "USTAWIONE")}";
+                    txtNewPass.Enabled = true;
+                    btnSavePassTxt.Enabled = true;
+                    btnResetPassTxt.Enabled = true;
+                    txtNewPass.Text = currentPass ?? string.Empty;
+                }
+            }
+
+            lstUsers.SelectedIndexChanged += (_, _) => RefreshSelectedDetails();
+
+            btnSavePassTxt.Click += (_, _) =>
+            {
+                string? u = lstUsers.SelectedItem?.ToString();
+                if (string.IsNullOrWhiteSpace(u) || u.Equals("Admin", StringComparison.OrdinalIgnoreCase)) return;
+                EnsureUserDirectoriesExist();
+                string passFile = GetUserPasswordTxtPath(u);
+                File.WriteAllText(passFile, txtNewPass.Text, Encoding.UTF8);
+                LogTop($"Zapisano hasło w '{passFile}'.");
+                RefreshSelectedDetails();
+            };
+
+            // Reset / usunięcie hasła (czyści/usuwa password.txt w folderze użytkownika)
+            btnResetPassTxt.Click += (_, _) =>
+            {
+                string? u = lstUsers.SelectedItem?.ToString();
+                if (string.IsNullOrWhiteSpace(u) || u.Equals("Admin", StringComparison.OrdinalIgnoreCase)) return;
+                string passFile = GetUserPasswordTxtPath(u);
+                if (File.Exists(passFile))
+                    File.Delete(passFile);
+                File.WriteAllText(passFile, string.Empty, Encoding.UTF8);
+                txtNewPass.Text = string.Empty;
+                LogTop($"Zresetowano hasło dla użytkownika '{u}' ({passFile}).");
+                RefreshSelectedDetails();
+            };
+
+            btnOpenUserFolder.Click += (_, _) =>
+            {
+                string? u = lstUsers.SelectedItem?.ToString();
+                if (string.IsNullOrWhiteSpace(u)) return;
+                string target = u.Equals("Admin", StringComparison.OrdinalIgnoreCase)
+                    ? _sharedRepoPath
+                    : GetUserFolderPath(u);
+                Directory.CreateDirectory(target);
+                Process.Start("explorer.exe", target);
+            };
+
+            btnAddUser.Click += (_, _) =>
+            {
+                string clean = SanitizeName(txtAddUser.Text);
+                if (string.IsNullOrWhiteSpace(clean)) return;
+                if (!_cfg.Users.Contains(clean, StringComparer.OrdinalIgnoreCase))
+                {
+                    _cfg.Users.Add(clean);
+                    SaveLocalConfig();
+                    EnsureUserDirectoriesExist();
+                    ReloadList();
+                    LogTop($"Dodano użytkownika '{clean}' z własnym folderem w {_usersRootPath}.");
+                }
+                txtAddUser.Clear();
+            };
+
+            btnSwitchUser.Click += (_, _) =>
+            {
+                string? u = lstUsers.SelectedItem?.ToString();
+                if (string.IsNullOrWhiteSpace(u)) return;
+                string? expectedPass = ReadUserPasswordTxt(u);
+                if (expectedPass != null)
+                {
+                    MessageBox.Show($"Użytkownik '{u}' ma ustawione hasło w password.txt. Użyj ekranu blokady, aby się zalogować.", "SHARK OS X");
+                    return;
+                }
+                _cfg.CurrentUser = u;
+                SaveLocalConfig();
+                UpdateUserBadge();
+                ScanRepoAndLayoutItems();
+                LogTop($"Przełączono na użytkownika '{_cfg.CurrentUser}'.");
+                dlg.Close();
+            };
+
+            dlg.Controls.AddRange(new Control[]
+            {
+                lstUsers, lblUserDetails, lblPassSet, txtNewPass, btnSavePassTxt,
+                btnResetPassTxt, btnOpenUserFolder, txtAddUser, btnAddUser, btnSwitchUser
+            });
+
+            ReloadList();
+            dlg.ShowDialog(this);
+        }
+
+        // ================= USTAWIENIA (CZCIONKA, RAW URLS, TURSO) =================
+        private void OpenSettingsDialog()
+        {
+            using var dlg = new Form
+            {
+                Text = "SHARK OS X // Ustawienia (Czcionka, GitHub RAW, Turso)",
+                Size = new Size(660, 540),
+                StartPosition = FormStartPosition.CenterParent,
+                BackColor = Color.FromArgb(248, 250, 252)
+            };
+
+            int y = 14;
+            TextBox AddField(string label, string val)
+            {
+                dlg.Controls.Add(new Label { Text = label, Location = new Point(16, y + 3), Size = new Size(165, 22) });
+                var tb = new TextBox { Text = val, Location = new Point(186, y), Size = new Size(440, 26) };
+                dlg.Controls.Add(tb);
+                y += 34;
+                return tb;
+            }
+
+            var txtOsLogo = AddField("Logo OS (RAW):", _cfg.OsLogoRawUrl);
+            var txtStoreLogo = AddField("Logo Sklepu (RAW):", _cfg.StoreLogoRawUrl);
+            var txtAvi = AddField("Tapeta AVI (RAW):", _cfg.WallpaperAviRawUrl);
+            var txtFontRaw = AddField("Czcionka TTF (RAW):", _cfg.FontRawUrl);
+            var txtStoreApi = AddField("GitHub Contents API:", _cfg.StoreContentsApiUrl);
+            var txtStoreRawBase = AddField("GitHub RAW Base:", _cfg.StoreRawBaseUrl);
+            var txtTursoUrl = AddField("Turso URL:", _cfg.TursoUrl);
+            var txtTursoToken = AddField("Turso Auth Token:", _cfg.TursoAuthToken);
+
+            dlg.Controls.Add(new Label { Text = "Czcionka:", Location = new Point(16, y + 4), Size = new Size(165, 22) });
+            var cmbFont = new ComboBox
+            {
+                Location = new Point(186, y),
+                Size = new Size(270, 26),
+                DropDownStyle = ComboBoxStyle.DropDownList
+            };
+            cmbFont.Items.Add("GitHubDefault");
+            foreach (var ff in FontFamily.Families.Take(60))
+                cmbFont.Items.Add(ff.Name);
+            if (!cmbFont.Items.Contains(_cfg.SelectedFontName))
+                cmbFont.Items.Add(_cfg.SelectedFontName);
+            cmbFont.SelectedItem = _cfg.SelectedFontName;
+
+            var numSize = new NumericUpDown
+            {
+                Location = new Point(466, y),
+                Size = new Size(80, 26),
+                DecimalPlaces = 1,
+                Increment = 0.5M,
+                Minimum = 7M,
+                Maximum = 24M,
+                Value = (decimal)Math.Clamp(_cfg.FontSize, 7f, 24f)
+            };
+
+            var btnPickFont = new Button
+            {
+                Text = "Wybierz...",
+                Location = new Point(552, y - 1),
+                Size = new Size(74, 28)
+            };
+            btnPickFont.Click += (_, _) =>
+            {
+                using var fd = new FontDialog { Font = CreateActiveFont() };
+                if (fd.ShowDialog(dlg) == DialogResult.OK)
+                {
+                    if (!cmbFont.Items.Contains(fd.Font.Name))
+                        cmbFont.Items.Add(fd.Font.Name);
+                    cmbFont.SelectedItem = fd.Font.Name;
+                    numSize.Value = (decimal)Math.Clamp(fd.Font.Size, 7f, 24f);
+                }
+            };
+            dlg.Controls.AddRange(new Control[] { cmbFont, numSize, btnPickFont });
+            y += 44;
+
+            var btnSaveAndReload = new Button
+            {
+                Text = "💾 Zapisz i pobierz zasoby z GitHub RAW",
+                Location = new Point(186, y),
+                Size = new Size(440, 38),
+                BackColor = _accentBlue,
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                FlatStyle = FlatStyle.Flat
+            };
+            btnSaveAndReload.Click += async (_, _) =>
+            {
+                _cfg.OsLogoRawUrl = txtOsLogo.Text.Trim();
+                _cfg.StoreLogoRawUrl = txtStoreLogo.Text.Trim();
+                _cfg.WallpaperAviRawUrl = txtAvi.Text.Trim();
+                _cfg.FontRawUrl = txtFontRaw.Text.Trim();
+                _cfg.StoreContentsApiUrl = txtStoreApi.Text.Trim();
+                _cfg.StoreRawBaseUrl = txtStoreRawBase.Text.Trim();
+                _cfg.TursoUrl = txtTursoUrl.Text.Trim();
+                _cfg.TursoAuthToken = txtTursoToken.Text.Trim();
+                _cfg.SelectedFontName = cmbFont.SelectedItem?.ToString() ?? "GitHubDefault";
+                _cfg.FontSize = (float)numSize.Value;
+
+                SaveLocalConfig();
+                ApplyActiveFont();
+                LogTop("Zapisano ustawienia. Pobieranie zasobów...");
+                await LoadGitHubAssetsAsync();
+                if (!string.IsNullOrWhiteSpace(_cfg.TursoUrl) && !string.IsNullOrWhiteSpace(_cfg.TursoAuthToken))
+                {
+                    await RefreshTrustedKeysFromTursoAsync(showErrors: false);
+                    ScanRepoAndLayoutItems();
+                }
+                dlg.Close();
+            };
+
+            dlg.Controls.Add(btnSaveAndReload);
+            dlg.ShowDialog(this);
+        }
+
+        // ================= DŹWIĘK SYSTEMOWY =================
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
         private void ToggleSystemMute()
         {
-            keybd_event(VK_VOLUME_MUTE, 0, KEYEVENTF_EXTENDEDKEY, 0);
-            keybd_event(VK_VOLUME_MUTE, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, 0);
+            keybd_event(VK_VOLUME_MUTE, 0, KEYEVENTF_EXTENDEDKEY, UIntPtr.Zero);
+            keybd_event(VK_VOLUME_MUTE, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP, UIntPtr.Zero);
             _cfg.IsMuted = !_cfg.IsMuted;
             SaveLocalConfig();
             UpdateMuteButtonAppearance();
+            LogTop(_cfg.IsMuted ? "Wyciszono dźwięk systemowy." : "Włączono dźwięk systemowy.");
         }
 
         private void UpdateMuteButtonAppearance()
@@ -190,541 +1587,130 @@ namespace SharkOSX.PullPit
             else
             {
                 _btnMute.Text = "🔊 AUDIO";
-                _btnMute.BackColor = Color.White;
+                _btnMute.BackColor = Color.FromArgb(226, 232, 240);
                 _btnMute.ForeColor = _inkPrimary;
             }
         }
 
-        // ================= TURSO LIBSQL HTTP PIPELINE =================
-        private string GetTursoPipelineEndpoint()
+        // ================= RYSOWANIE PULPITU, TAPETY AVI, LOGO ORAZ KAFELKÓW =================
+        protected override void OnPaint(PaintEventArgs e)
         {
-            string baseUrl = _cfg.TursoUrl.Trim().TrimEnd('/');
-            if (!baseUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                !baseUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            Rectangle desktopRect = new Rectangle(
+                0,
+                _topLogBanner.Height + _topBar.Height,
+                ClientSize.Width,
+                Math.Max(100, ClientSize.Height - _topLogBanner.Height - _topBar.Height - _taskbar.Height)
+            );
+
+            using (var grad = new LinearGradientBrush(desktopRect, _bgTop, _bgBottom, LinearGradientMode.ForwardDiagonal))
             {
-                baseUrl = "https://" + baseUrl;
+                g.FillRectangle(grad, desktopRect);
             }
-            return baseUrl + "/v2/pipeline";
-        }
 
-        private async Task<JsonDocument> ExecuteTursoPipelineAsync(params object[] requests)
-        {
-            if (string.IsNullOrWhiteSpace(_cfg.TursoUrl) || string.IsNullOrWhiteSpace(_cfg.TursoAuthToken))
-                throw new InvalidOperationException("Uzupełnij Turso Database URL oraz Turso Auth Token w oknie 'Turso Twórcy'.");
-
-            var payload = new { requests };
-            string jsonBody = JsonSerializer.Serialize(payload);
-
-            using var req = new HttpRequestMessage(HttpMethod.Post, GetTursoPipelineEndpoint());
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _cfg.TursoAuthToken.Trim());
-            req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
-
-            using var resp = await _http.SendAsync(req);
-            string respText = await resp.Content.ReadAsStringAsync();
-
-            if (!resp.IsSuccessStatusCode)
-                throw new Exception($"Turso HTTP {(int)resp.StatusCode}: {respText}");
-
-            return JsonDocument.Parse(respText);
-        }
-
-        private async Task EnsureTursoTableAsync()
-        {
-            var createReq = new
+            // Ruchoma warstwa tapety AVI / animacji tła
+            if (!string.IsNullOrWhiteSpace(_localAviPath) && File.Exists(_localAviPath))
             {
-                type = "execute",
-                stmt = new
+                float waveX = (float)(Math.Sin(_aviFrameTick * 0.06) * 40);
+                using var pen = new Pen(Color.FromArgb(45, 56, 189, 248), 2f);
+                for (int i = 0; i < 6; i++)
                 {
-                    sql = "CREATE TABLE IF NOT EXISTS trusted_authors (sign_key TEXT PRIMARY KEY, author_name TEXT NOT NULL)"
-                }
-            };
-            using var doc = await ExecuteTursoPipelineAsync(createReq);
-        }
-
-        private async Task RefreshTrustedKeysFromTursoAsync(bool showErrors = true)
-        {
-            try
-            {
-                await EnsureTursoTableAsync();
-
-                var selectReq = new
-                {
-                    type = "execute",
-                    stmt = new
-                    {
-                        sql = "SELECT sign_key, author_name FROM trusted_authors ORDER BY author_name ASC"
-                    }
-                };
-
-                using var doc = await ExecuteTursoPipelineAsync(selectReq);
-                var updated = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-                var results = doc.RootElement.GetProperty("results");
-                if (results.GetArrayLength() > 0)
-                {
-                    var res0 = results[0];
-                    if (res0.TryGetProperty("response", out var responseObj) &&
-                        responseObj.TryGetProperty("result", out var resultObj) &&
-                        resultObj.TryGetProperty("rows", out var rowsObj))
-                    {
-                        foreach (var row in rowsObj.EnumerateArray())
-                        {
-                            if (row.GetArrayLength() >= 2)
-                            {
-                                string? keyVal = row[0].TryGetProperty("value", out var kVal) ? kVal.GetString() : null;
-                                string? authorVal = row[1].TryGetProperty("value", out var aVal) ? aVal.GetString() : null;
-                                if (!string.IsNullOrWhiteSpace(keyVal) && !string.IsNullOrWhiteSpace(authorVal))
-                                {
-                                    updated[keyVal.Trim()] = authorVal.Trim();
-                                }
-                            }
-                        }
-                    }
-                }
-
-                _trustedKeysCache = updated;
-            }
-            catch (Exception ex)
-            {
-                if (showErrors)
-                {
-                    MessageBox.Show($"Błąd połączenia z bazą Turso:\n{ex.Message}", "SHARK OS X // Turso Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    int yLine = desktopRect.Top + 60 + i * 110 + (int)(Math.Cos(_aviFrameTick * 0.04 + i) * 14);
+                    g.DrawLine(pen, desktopRect.Left + waveX, yLine, desktopRect.Right + waveX, yLine + 24);
                 }
             }
-        }
 
-        private async Task UpsertTrustedAuthorTursoAsync(string signKey, string authorName)
-        {
-            await EnsureTursoTableAsync();
-
-            var stmtReq = new
+            // Logo SHARK OS X z GitHub RAW w prawym górnym rogu pulpitu
+            if (_githubLogoImage != null)
             {
-                type = "execute",
-                stmt = new
-                {
-                    sql = "INSERT INTO trusted_authors (sign_key, author_name) VALUES (?, ?) ON CONFLICT(sign_key) DO UPDATE SET author_name = excluded.author_name",
-                    args = new[]
-                    {
-                        new { type = "text", value = signKey },
-                        new { type = "text", value = authorName }
-                    }
-                }
-            };
-
-            using var doc = await ExecuteTursoPipelineAsync(stmtReq);
-        }
-
-        private async Task DeleteTrustedAuthorTursoAsync(string signKey)
-        {
-            await EnsureTursoTableAsync();
-
-            var stmtReq = new
-            {
-                type = "execute",
-                stmt = new
-                {
-                    sql = "DELETE FROM trusted_authors WHERE sign_key = ?",
-                    args = new[]
-                    {
-                        new { type = "text", value = signKey }
-                    }
-                }
-            };
-
-            using var doc = await ExecuteTursoPipelineAsync(stmtReq);
-        }
-
-        // ================= GÓRNY PASEK, START I PASEK ZADAŃ =================
-        private void BuildChrome()
-        {
-            _topBar.Dock = DockStyle.Top;
-            _topBar.Height = 34;
-            _topBar.BackColor = Color.FromArgb(248, 250, 252);
-            _topBar.Paint += (_, e) =>
-            {
-                using var pen = new Pen(Color.FromArgb(226, 232, 240), 1);
-                e.Graphics.DrawLine(pen, 0, _topBar.Height - 1, _topBar.Width, _topBar.Height - 1);
-            };
-
-            var brandLabel = new Label
-            {
-                Text = "🦈  SHARK OS X  ·  Pull-Pit (0 + 1 × 2)  ·  Okna wewnątrz pulpitu  ·  TursoDB",
-                AutoSize = true,
-                Location = new Point(16, 8),
-                ForeColor = _inkPrimary,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
-            };
-
-            _topClockLabel.AutoSize = true;
-            _topClockLabel.ForeColor = _inkPrimary;
-            _topClockLabel.Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
-            _topBar.Controls.Add(brandLabel);
-            _topBar.Controls.Add(_topClockLabel);
-            Controls.Add(_topBar);
-
-            // Systemowy pasek zadań na dole
-            _taskbar.Dock = DockStyle.Bottom;
-            _taskbar.Height = 48;
-            _taskbar.BackColor = Color.FromArgb(241, 245, 249);
-            _taskbar.Paint += (_, e) =>
-            {
-                using var pen = new Pen(Color.FromArgb(203, 213, 225), 1);
-                e.Graphics.DrawLine(pen, 0, 0, _taskbar.Width, 0);
-            };
-
-            var btnStart = CreateTaskbarButton("🦈 Start", _accentBlue, Color.White, 92, 10, 8);
-            btnStart.Click += (_, _) => ToggleStartMenu();
-
-            var btnRefresh = CreateTaskbarButton("↻", Color.White, _inkPrimary, 38, 108, 8);
-            btnRefresh.Click += async (_, _) =>
-            {
-                if (!string.IsNullOrWhiteSpace(_cfg.TursoUrl) && !string.IsNullOrWhiteSpace(_cfg.TursoAuthToken))
-                    await RefreshTrustedKeysFromTursoAsync(showErrors: false);
-                ScanRepoAndLayoutItems();
-            };
-
-            var btnGemini = CreateTaskbarButton("✨ AI", Color.FromArgb(219, 234, 254), _accentBlue, 68, 152, 8);
-            btnGemini.Click += (_, _) => OpenGeminiAssistantDialog();
-
-            // Pasek uruchomionych aplikacji wewnątrz pull-pitu (środek paska zadań)
-            _runningAppsFlow.Location = new Point(230, 6);
-            _runningAppsFlow.Size = new Size(760, 36);
-            _runningAppsFlow.FlowDirection = FlowDirection.LeftToRight;
-            _runningAppsFlow.WrapContents = false;
-            _runningAppsFlow.AutoScroll = true;
-            _runningAppsFlow.BackColor = Color.Transparent;
-
-            _btnMute.Text = "🔊 AUDIO";
-            _btnMute.FlatStyle = FlatStyle.Flat;
-            _btnMute.FlatAppearance.BorderSize = 0;
-            _btnMute.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-            _btnMute.Size = new Size(92, 32);
-            _btnMute.Cursor = Cursors.Hand;
-            _btnMute.Click += (_, _) => ToggleSystemMute();
-
-            _taskClockLabel.AutoSize = true;
-            _taskClockLabel.ForeColor = _inkPrimary;
-            _taskClockLabel.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
-
-            _taskbar.Controls.AddRange(new Control[] { btnStart, btnRefresh, btnGemini, _runningAppsFlow, _btnMute, _taskClockLabel });
-            Controls.Add(_taskbar);
-
-            PositionBars();
-        }
-
-        private void BuildStartMenu()
-        {
-            _startMenu.Size = new Size(276, 304);
-            _startMenu.BackColor = Color.FromArgb(248, 250, 252);
-            _startMenu.Visible = false;
-            _startMenu.Paint += (_, e) =>
-            {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                var rect = new Rectangle(0, 0, _startMenu.Width - 1, _startMenu.Height - 1);
-                using var path = CreateRoundedRectangle(rect, 18);
-                using var pen = new Pen(Color.FromArgb(148, 163, 184), 1.5f);
-                e.Graphics.DrawPath(pen, path);
-            };
-            _startMenu.Resize += (_, _) =>
-                _startMenu.Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, _startMenu.Width, _startMenu.Height, 18, 18));
-
-            var header = new Label
-            {
-                Text = "🦈 SHARK OS X  ·  MENU START",
-                Location = new Point(16, 14),
-                Size = new Size(244, 24),
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                ForeColor = _accentBlue
-            };
-
-            var mAi = CreateStartMenuItem("✨ Gemini AI (+ zapis do .cs)", 46, _inkPrimary);
-            mAi.Click += (_, _) => { _startMenu.Visible = false; OpenGeminiAssistantDialog(); };
-
-            var mPkg = CreateStartMenuItem("📦 Kreator paczek .pllp / .pullpit", 86, _inkPrimary);
-            mPkg.Click += (_, _) => { _startMenu.Visible = false; OpenPackageBuilderDialog(); };
-
-            var mTurso = CreateStartMenuItem("🛡️ Baza twórców Turso", 126, _inkPrimary);
-            mTurso.Click += (_, _) => { _startMenu.Visible = false; OpenTrustManagerDialog(); };
-
-            var mRepo = CreateStartMenuItem("📂 Otwórz folder src_repo", 166, _inkPrimary);
-            mRepo.Click += (_, _) => { _startMenu.Visible = false; Process.Start(new ProcessStartInfo { FileName = _srcRepoPath, UseShellExecute = true }); };
-
-            var mMute = CreateStartMenuItem("🔇 / 🔊 Przełącz wyciszenie", 206, _inkPrimary);
-            mMute.Click += (_, _) => { ToggleSystemMute(); };
-
-            var mExit = CreateStartMenuItem("⏻ Zamknij SHARK OS X", 248, Color.FromArgb(185, 28, 28));
-            mExit.Click += (_, _) => Close();
-
-            _startMenu.Controls.AddRange(new Control[] { header, mAi, mPkg, mTurso, mRepo, mMute, mExit });
-            Controls.Add(_startMenu);
-            _startMenu.BringToFront();
-        }
-
-        private static Button CreateStartMenuItem(string text, int y, Color fore)
-        {
-            return new Button
-            {
-                Text = text,
-                TextAlign = ContentAlignment.MiddleLeft,
-                Padding = new Padding(10, 0, 0, 0),
-                FlatStyle = FlatStyle.Flat,
-                FlatAppearance = { BorderSize = 0 },
-                BackColor = Color.White,
-                ForeColor = fore,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                Size = new Size(244, 34),
-                Location = new Point(16, y),
-                Cursor = Cursors.Hand
-            };
-        }
-
-        private void ToggleStartMenu()
-        {
-            PositionBars();
-            _startMenu.Visible = !_startMenu.Visible;
-            if (_startMenu.Visible)
-                _startMenu.BringToFront();
-        }
-
-        private static Button CreateTaskbarButton(string text, Color back, Color fore, int width, int x, int y)
-        {
-            return new Button
-            {
-                Text = text,
-                FlatStyle = FlatStyle.Flat,
-                FlatAppearance = { BorderSize = 0 },
-                BackColor = back,
-                ForeColor = fore,
-                Font = new Font("Segoe UI", 8.8f, FontStyle.Bold),
-                Size = new Size(width, 32),
-                Location = new Point(x, y),
-                Cursor = Cursors.Hand
-            };
-        }
-
-        private void PositionBars()
-        {
-            _topClockLabel.Location = new Point(Math.Max(460, ClientSize.Width - 185), 8);
-
-            int rightAreaWidth = 195;
-            int flowWidth = Math.Max(140, ClientSize.Width - 230 - rightAreaWidth);
-            _runningAppsFlow.Size = new Size(flowWidth, 36);
-
-            _btnMute.Location = new Point(ClientSize.Width - 185, 8);
-            _taskClockLabel.Location = new Point(ClientSize.Width - 84, 15);
-
-            _startMenu.Location = new Point(12, ClientSize.Height - _taskbar.Height - _startMenu.Height - 8);
-        }
-
-        private void UpdateClock()
-        {
-            _topClockLabel.Text = DateTime.Now.ToString("ddd d MMM  HH:mm:ss");
-            _taskClockLabel.Text = DateTime.Now.ToString("HH:mm:ss");
-        }
-
-        // ================= SKANOWANIE SRC_REPO I PACZEK .PLLP / .PULLPIT =================
-        public void ScanRepoAndLayoutItems()
-        {
-            foreach (var old in _items)
-                old.CustomIcon?.Dispose();
-
-            _items.Clear();
-            _scrollOffsetY = 0;
-
-            if (!Directory.Exists(_srcRepoPath))
-            {
-                Invalidate();
-                return;
+                int logoSize = 92;
+                int lx = desktopRect.Right - logoSize - 24;
+                int ly = desktopRect.Top + 18;
+                g.DrawImage(_githubLogoImage, new Rectangle(lx, ly, logoSize, logoSize));
             }
 
-            var supportedExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".cs", ".pllp", ".pullpit" };
-            var files = Directory.GetFiles(_srcRepoPath, "*.*", SearchOption.TopDirectoryOnly)
-                .Where(f => supportedExts.Contains(Path.GetExtension(f)))
-                .OrderBy(f => f)
-                .ToArray();
+            using var titleFont = CreateActiveFont(11f, FontStyle.Bold);
+            using var subFont = CreateActiveFont(8.5f, FontStyle.Regular);
+            using var badgeFont = CreateActiveFont(7.8f, FontStyle.Bold);
 
-            const int startX = 48;
-            const int startY = 62;
-            const int cellW = 166;
-            const int cellH = 152;
-            const int iconW = 124;
-            const int iconH = 118;
-
-            int cols = Math.Max(1, (ClientSize.Width - startX * 2) / cellW);
-
-            for (int i = 0; i < files.Length; i++)
+            foreach (var item in _items)
             {
-                string file = files[i];
-                string ext = Path.GetExtension(file);
-                bool isPkg = ext.Equals(".pllp", StringComparison.OrdinalIgnoreCase) || ext.Equals(".pullpit", StringComparison.OrdinalIgnoreCase);
+                Rectangle r = item.Bounds;
+                if (r.Bottom < desktopRect.Top || r.Top > desktopRect.Bottom) continue;
 
-                var item = new DesktopAppItem
-                {
-                    SourcePath = file,
-                    Title = Path.GetFileNameWithoutExtension(file),
-                    IsPackage = isPkg,
-                    Bounds = new Rectangle(startX + (i % cols) * cellW, startY + (i / cols) * cellH, iconW, iconH)
-                };
+                using var fillBrush = new SolidBrush(_cardFill);
+                using var borderPen = new Pen(_cardBorder, 1.2f);
+                g.FillRectangle(fillBrush, r);
+                g.DrawRectangle(borderPen, r);
 
-                if (isPkg)
+                Rectangle iconBox = new Rectangle(r.X + 26, r.Y + 10, 56, 52);
+                if (item.CustomIcon != null)
                 {
-                    InspectPackageMetadata(item);
+                    g.DrawImage(item.CustomIcon, iconBox);
+                }
+                else
+                {
+                    Color iconCol = item.IsPackage ? _accentBlue : Color.FromArgb(14, 165, 233);
+                    using var ib = new SolidBrush(iconCol);
+                    g.FillRectangle(ib, iconBox);
+                    using var itxt = new Font("Segoe UI", 9f, FontStyle.Bold);
+                    g.DrawString(item.IsPackage ? "PLLP" : "CS", itxt, Brushes.White, iconBox.X + 9, iconBox.Y + 16);
                 }
 
-                _items.Add(item);
+                using var nameBrush = new SolidBrush(_inkPrimary);
+                var sf = new StringFormat { Alignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
+                g.DrawString(item.Title, titleFont, nameBrush, new Rectangle(r.X + 4, r.Y + 65, r.Width - 8, 22), sf);
+
+                string tagText = item.IsPackage
+                    ? (item.IsTrusted ? $"✓ {item.TrustedAuthorName}" : "⚠ Nieznany")
+                    : "Skrypt .cs";
+                Color tagCol = item.IsPackage ? (item.IsTrusted ? _trustGreen : _warnAmber) : _inkMuted;
+                using var tagBrush = new SolidBrush(tagCol);
+                g.DrawString(tagText, badgeFont, tagBrush, new Rectangle(r.X + 4, r.Y + 86, r.Width - 8, 18), sf);
             }
-
-            Invalidate();
-        }
-
-        private void InspectPackageMetadata(DesktopAppItem item)
-        {
-            try
-            {
-                using var archive = ZipFile.OpenRead(item.SourcePath);
-
-                var keyEntry = archive.Entries.FirstOrDefault(e =>
-                    e.Name.EndsWith(".keypullozetext", StringComparison.OrdinalIgnoreCase));
-
-                if (keyEntry != null)
-                {
-                    using var sr = new StreamReader(keyEntry.Open(), Encoding.UTF8);
-                    item.AuthorKey = sr.ReadToEnd().Trim();
-                    if (_trustedKeysCache.TryGetValue(item.AuthorKey, out string? authorName))
-                    {
-                        item.TrustedAuthorName = authorName;
-                    }
-                }
-
-                var iconEntry = archive.Entries.FirstOrDefault(e =>
-                    (e.FullName.StartsWith("app/icon/", StringComparison.OrdinalIgnoreCase) ||
-                     e.FullName.StartsWith("app\\icon\\", StringComparison.OrdinalIgnoreCase)) &&
-                    e.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
-
-                if (iconEntry != null)
-                {
-                    using var stream = iconEntry.Open();
-                    using var ms = new MemoryStream();
-                    stream.CopyTo(ms);
-                    ms.Position = 0;
-                    using var tmpImg = Image.FromStream(ms);
-                    item.CustomIcon = new Bitmap(tmpImg);
-                }
-            }
-            catch
-            {
-                // Niepełne lub uszkodzone archiwum
-            }
-        }
-
-        // ================= PRZECIĄGANIE IKON I PRZEWIJANIE =================
-        protected override void OnResize(EventArgs e)
-        {
-            base.OnResize(e);
-            PositionBars();
-            Invalidate();
-        }
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            base.OnKeyDown(e);
-
-            if (e.KeyCode == Keys.Escape && _startMenu.Visible)
-            {
-                _startMenu.Visible = false;
-                e.Handled = true;
-                return;
-            }
-
-            if (e.KeyCode == Keys.Up)
-            {
-                _scrollOffsetY = Math.Min(0, _scrollOffsetY + 52);
-                Invalidate();
-                e.Handled = true;
-            }
-            else if (e.KeyCode == Keys.Down)
-            {
-                _scrollOffsetY = Math.Max(-GetMaxScrollOffset(), _scrollOffsetY - 52);
-                Invalidate();
-                e.Handled = true;
-            }
-            else if (e.KeyCode == Keys.F5)
-            {
-                ScanRepoAndLayoutItems();
-                e.Handled = true;
-            }
-        }
-
-        protected override void OnMouseWheel(MouseEventArgs e)
-        {
-            base.OnMouseWheel(e);
-            if (e.Delta > 0)
-                _scrollOffsetY = Math.Min(0, _scrollOffsetY + 52);
-            else if (e.Delta < 0)
-                _scrollOffsetY = Math.Max(-GetMaxScrollOffset(), _scrollOffsetY - 52);
-
-            Invalidate();
-        }
-
-        private int GetMaxScrollOffset()
-        {
-            if (_items.Count == 0) return 0;
-            int usableHeight = ClientSize.Height - _topBar.Height - _taskbar.Height;
-            int bottomMost = _items.Max(i => i.Bounds.Bottom) + 32;
-            return Math.Max(0, bottomMost - usableHeight);
-        }
-
-        private DesktopAppItem? HitTestItem(Point screenPt)
-        {
-            for (int i = _items.Count - 1; i >= 0; i--)
-            {
-                var r = _items[i].Bounds;
-                r.Offset(0, _scrollOffsetY);
-                if (r.Contains(screenPt))
-                    return _items[i];
-            }
-            return null;
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
+            if (_lockScreen.Visible) return;
             if (_startMenu.Visible && !_startMenu.Bounds.Contains(e.Location))
                 _startMenu.Visible = false;
 
-            if (e.Button != MouseButtons.Left) return;
-
-            var hit = HitTestItem(e.Location);
-            if (hit != null)
+            if (e.Button == MouseButtons.Left)
             {
-                _draggingItem = hit;
                 _mouseDownLocation = e.Location;
                 _isDragging = false;
-
-                var currentScreenBounds = hit.Bounds;
-                currentScreenBounds.Offset(0, _scrollOffsetY);
-                _dragOffset = new Point(e.X - currentScreenBounds.X, e.Y - currentScreenBounds.Y);
-
-                _items.Remove(hit);
-                _items.Add(hit);
-                Invalidate();
+                var hit = _items.LastOrDefault(it => it.Bounds.Contains(e.Location));
+                if (hit != null)
+                {
+                    _draggingItem = hit;
+                    _dragOffset = new Point(e.Location.X - hit.Bounds.X, e.Location.Y - hit.Bounds.Y);
+                }
             }
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (_draggingItem == null || e.Button != MouseButtons.Left) return;
-
-            if (!_isDragging && (Math.Abs(e.X - _mouseDownLocation.X) > 4 || Math.Abs(e.Y - _mouseDownLocation.Y) > 4))
-                _isDragging = true;
-
-            if (_isDragging)
+            if (_draggingItem != null && e.Button == MouseButtons.Left)
             {
-                int newX = e.X - _dragOffset.X;
-                int newY = e.Y - _dragOffset.Y - _scrollOffsetY;
-                _draggingItem.Bounds = new Rectangle(newX, newY, _draggingItem.Bounds.Width, _draggingItem.Bounds.Height);
-                Invalidate();
+                if (!_isDragging && (Math.Abs(e.X - _mouseDownLocation.X) > 5 || Math.Abs(e.Y - _mouseDownLocation.Y) > 5))
+                    _isDragging = true;
+
+                if (_isDragging)
+                {
+                    _draggingItem.Bounds = new Rectangle(
+                        e.X - _dragOffset.X,
+                        e.Y - _dragOffset.Y,
+                        _draggingItem.Bounds.Width,
+                        _draggingItem.Bounds.Height
+                    );
+                    Invalidate();
+                }
             }
         }
 
@@ -738,52 +1724,187 @@ namespace SharkOSX.PullPit
         protected override void OnMouseDoubleClick(MouseEventArgs e)
         {
             base.OnMouseDoubleClick(e);
+            if (_lockScreen.Visible) return;
             if (e.Button != MouseButtons.Left) return;
 
-            var hit = HitTestItem(e.Location);
+            var hit = _items.LastOrDefault(it => it.Bounds.Contains(e.Location));
             if (hit != null)
             {
                 _ = LaunchAppInsidePullPitAsync(hit);
             }
         }
 
-        // ================= URUCHAMIANIE I OSADZANIE OKNA WEWNĄTRZ PULL-PITU =================
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (_lockScreen.Visible) return;
+            _scrollOffsetY = Math.Max(0, _scrollOffsetY - (e.Delta / 3));
+            LayoutDesktopIcons();
+            Invalidate();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            LayoutDesktopIcons();
+            Invalidate();
+        }
+
+        // ================= OSADZANIE OKIEN WEWNĄTRZ PULL-PIT =================
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
+
+        private EmbeddedWindowSession CreateEmbeddedWindowSession(string title)
+        {
+            int topOffset = _topLogBanner.Height + _topBar.Height + 18;
+            int idx = _runningApps.Count % 6;
+
+            var frame = new Panel
+            {
+                Size = new Size(840, 540),
+                Location = new Point(40 + idx * 28, topOffset + idx * 24),
+                BackColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+
+            var titleBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 32,
+                BackColor = Color.FromArgb(30, 41, 59)
+            };
+
+            var lblTitle = new Label
+            {
+                Text = title,
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Location = new Point(10, 7),
+                AutoSize = true
+            };
+
+            var btnClose = new Button
+            {
+                Text = "✕",
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.FromArgb(220, 38, 38),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                Size = new Size(28, 22),
+                Location = new Point(frame.Width - 36, 5),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                Cursor = Cursors.Hand
+            };
+            btnClose.FlatAppearance.BorderSize = 0;
+
+            var host = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.White
+            };
+
+            titleBar.Controls.AddRange(new Control[] { lblTitle, btnClose });
+            frame.Controls.Add(host);
+            frame.Controls.Add(titleBar);
+
+            var session = new EmbeddedWindowSession
+            {
+                Title = title,
+                FramePanel = frame,
+                HostArea = host
+            };
+
+            btnClose.Click += (_, _) => CloseEmbeddedSession(session, killProcess: true);
+
+            var taskBtn = new Button
+            {
+                Text = title,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.White,
+                ForeColor = _inkPrimary,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                Size = new Size(140, 32),
+                Margin = new Padding(0, 0, 6, 0),
+                Cursor = Cursors.Hand
+            };
+            taskBtn.FlatAppearance.BorderSize = 0;
+            taskBtn.Click += (_, _) =>
+            {
+                frame.Visible = true;
+                frame.BringToFront();
+            };
+
+            session.TaskbarButton = taskBtn;
+            _runningApps.Add(session);
+            _runningAppsFlow.Controls.Add(taskBtn);
+
+            Controls.Add(frame);
+            frame.BringToFront();
+            return session;
+        }
+
+        private void CloseEmbeddedSession(EmbeddedWindowSession session, bool killProcess)
+        {
+            if (killProcess)
+            {
+                try
+                {
+                    if (session.Process != null && !session.Process.HasExited)
+                        session.Process.Kill(entireProcessTree: true);
+                }
+                catch { }
+            }
+
+            _runningApps.Remove(session);
+            if (!session.TaskbarButton.IsDisposed)
+                _runningAppsFlow.Controls.Remove(session.TaskbarButton);
+            if (!session.FramePanel.IsDisposed)
+                Controls.Remove(session.FramePanel);
+
+            session.TaskbarButton.Dispose();
+            session.FramePanel.Dispose();
+        }
+
         private async Task LaunchAppInsidePullPitAsync(DesktopAppItem item)
         {
+            EmbeddedWindowSession? session = null;
             try
             {
                 if (item.IsPackage && !item.IsTrusted)
                 {
-                    string keyInfo = string.IsNullOrWhiteSpace(item.AuthorKey)
-                        ? "(brak pliku .keypullozetext)"
-                        : item.AuthorKey;
-
+                    string keyInfo = string.IsNullOrWhiteSpace(item.AuthorKey) ? "(brak .keypullozetext)" : item.AuthorKey;
                     var res = MessageBox.Show(
-                        $"Paczka '{item.Title}' nie ma klucza uznanego za bezpieczny w bazie Turso!\n\n" +
-                        $"Klucz podpisu: {keyInfo}\n\n" +
-                        "Czy na pewno chcesz ją rozpakować i uruchomić?",
-                        "SHARK OS X Gatekeeper // Ostrzeżenie bezpieczeństwa",
+                        $"Paczka '{item.Title}' nie ma klucza uznanego w bazie Turso.\nKlucz: {keyInfo}\n\nUruchomić mimo to?",
+                        "SHARK OS X Gatekeeper",
                         MessageBoxButtons.YesNo,
                         MessageBoxIcon.Warning
                     );
-
                     if (res != DialogResult.Yes) return;
                 }
 
                 string safeName = new string(item.Title.Where(char.IsLetterOrDigit).ToArray());
                 if (string.IsNullOrWhiteSpace(safeName)) safeName = "App";
 
-                string buildRoot = Path.Combine(
-                    Path.GetTempPath(),
-                    "SharkOSX_PullPit_Run",
-                    $"{safeName}_{Guid.NewGuid():N}"
-                );
+                string buildRoot = Path.Combine(Path.GetTempPath(), "SharkOSX_PullPit_Run", $"{safeName}_{Guid.NewGuid():N}");
                 Directory.CreateDirectory(buildRoot);
 
                 string csprojPath = Path.Combine(buildRoot, $"{safeName}.csproj");
                 string targetProgramCs = Path.Combine(buildRoot, "Program.cs");
 
-                string csprojContent =
+                File.WriteAllText(
+                    csprojPath,
                     "<Project Sdk=\"Microsoft.NET.Sdk\">\n" +
                     "  <PropertyGroup>\n" +
                     "    <OutputType>WinExe</OutputType>\n" +
@@ -792,9 +1913,8 @@ namespace SharkOSX.PullPit
                     "    <ImplicitUsings>enable</ImplicitUsings>\n" +
                     "    <Nullable>enable</Nullable>\n" +
                     "  </PropertyGroup>\n" +
-                    "</Project>\n";
-
-                File.WriteAllText(csprojPath, csprojContent);
+                    "</Project>\n"
+                );
 
                 if (!item.IsPackage)
                 {
@@ -809,31 +1929,28 @@ namespace SharkOSX.PullPit
                     string scriptsDir = Path.Combine(extractDir, "app", "script", "scripts");
 
                     if (!Directory.Exists(mainScriptDir))
-                        throw new InvalidOperationException("Paczka nie zawiera folderu 'app/script/mainscript'.");
+                        throw new InvalidOperationException("Brak folderu 'app/script/mainscript' w paczce.");
 
                     var mainCs = Directory.GetFiles(mainScriptDir, "*.cs").FirstOrDefault()
-                        ?? throw new InvalidOperationException("Brak głównego pliku .cs w 'app/script/mainscript'.");
+                        ?? throw new InvalidOperationException("Brak pliku .cs w 'app/script/mainscript'.");
 
                     File.Copy(mainCs, targetProgramCs, overwrite: true);
 
                     if (Directory.Exists(scriptsDir))
                     {
-                        foreach (var extraFile in Directory.GetFiles(scriptsDir, "*.*", SearchOption.AllDirectories))
+                        foreach (var extra in Directory.GetFiles(scriptsDir, "*.*", SearchOption.AllDirectories))
                         {
-                            string destName = Path.GetFileName(extraFile);
+                            string destName = Path.GetFileName(extra);
                             if (!destName.Equals("Program.cs", StringComparison.OrdinalIgnoreCase))
-                            {
-                                File.Copy(extraFile, Path.Combine(buildRoot, destName), overwrite: true);
-                            }
+                                File.Copy(extra, Path.Combine(buildRoot, destName), overwrite: true);
                         }
                     }
                 }
 
-                var session = CreateEmbeddedWindowSession(item.Title);
-
+                session = CreateEmbeddedWindowSession(item.Title);
                 var loadingLabel = new Label
                 {
-                    Text = $"Kompilowanie i uruchamianie '{item.Title}' (.NET 10)...",
+                    Text = $"Kompilowanie '{item.Title}' (.NET 10)...",
                     Dock = DockStyle.Fill,
                     TextAlign = ContentAlignment.MiddleCenter,
                     ForeColor = _inkMuted,
@@ -841,12 +1958,13 @@ namespace SharkOSX.PullPit
                 };
                 session.HostArea.Controls.Add(loadingLabel);
 
-             var proc = new Process
+                LogTop($"Kompilacja '{item.Title}'...");
+                var buildProc = new Process
                 {
                     StartInfo = new ProcessStartInfo
                     {
                         FileName = "dotnet",
-                        Arguments = $"run --project \"{csprojPath}\" --nologo",
+                        Arguments = $"build \"{csprojPath}\" --nologo",
                         UseShellExecute = false,
                         CreateNoWindow = true,
                         RedirectStandardOutput = true,
@@ -854,55 +1972,68 @@ namespace SharkOSX.PullPit
                         StandardOutputEncoding = Encoding.UTF8,
                         StandardErrorEncoding = Encoding.UTF8,
                         WorkingDirectory = buildRoot
+                    }
+                };
+
+                buildProc.Start();
+                Task<string> outTask = buildProc.StandardOutput.ReadToEndAsync();
+                Task<string> errTask = buildProc.StandardError.ReadToEndAsync();
+                await buildProc.WaitForExitAsync();
+
+                string buildOut = await outTask;
+                string buildErr = await errTask;
+
+                if (buildProc.ExitCode != 0)
+                {
+                    CloseEmbeddedSession(session, killProcess: false);
+                    string details = (buildOut + "\n" + buildErr).Trim();
+                    LogTop($"Błąd kompilacji '{item.Title}'.");
+                    MessageBox.Show($"Błąd kompilacji '{item.Title}':\n\n{details}", "SHARK OS X // Błąd kompilacji", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                string exePath = Path.Combine(buildRoot, "bin", "Debug", "net10.0-windows", $"{safeName}.exe");
+                if (!File.Exists(exePath))
+                {
+                    exePath = Directory.GetFiles(Path.Combine(buildRoot, "bin"), $"{safeName}.exe", SearchOption.AllDirectories)
+                        .FirstOrDefault() ?? throw new FileNotFoundException($"Nie znaleziono {safeName}.exe");
+                }
+
+                var appProc = new Process
+                {
+                    StartInfo = new ProcessStartInfo
+                    {
+                        FileName = exePath,
+                        UseShellExecute = false,
+                        WorkingDirectory = Path.GetDirectoryName(exePath) ?? buildRoot
                     },
                     EnableRaisingEvents = true
                 };
-                session.Process = proc;
-                proc.Exited += (_, _) =>
+
+                session.Process = appProc;
+                appProc.Exited += (_, _) =>
                 {
                     if (!IsDisposed)
                         BeginInvoke(new Action(() => CloseEmbeddedSession(session, killProcess: false)));
                 };
 
-                proc.Start();
+                appProc.Start();
 
                 IntPtr childHwnd = IntPtr.Zero;
-                for (int attempt = 0; attempt < 150; attempt++)
+                for (int i = 0; i < 200; i++)
                 {
-                    if (proc.HasExited)
+                    if (appProc.HasExited)
                     {
-                        string err = await proc.StandardError.ReadToEndAsync();
                         CloseEmbeddedSession(session, killProcess: false);
-                        if (!string.IsNullOrWhiteSpace(err))
-                        {
-                            MessageBox.Show($"Błąd kompilacji '{item.Title}':\n{err}", "SHARK OS X // Błąd kompilacji", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        }
                         return;
                     }
-
-                    proc.Refresh();
-                    if (proc.MainWindowHandle != IntPtr.Zero)
+                    appProc.Refresh();
+                    if (appProc.MainWindowHandle != IntPtr.Zero)
                     {
-                        childHwnd = proc.MainWindowHandle;
+                        childHwnd = appProc.MainWindowHandle;
                         break;
                     }
-
-                    var candidate = Process.GetProcessesByName(safeName)
-                        .FirstOrDefault(p => p.MainWindowHandle != IntPtr.Zero);
-                    if (candidate != null)
-                    {
-                        childHwnd = candidate.MainWindowHandle;
-                        session.Process = candidate;
-                        candidate.EnableRaisingEvents = true;
-                        candidate.Exited += (_, _) =>
-                        {
-                            if (!IsDisposed)
-                                BeginInvoke(new Action(() => CloseEmbeddedSession(session, killProcess: false)));
-                        };
-                        break;
-                    }
-
-                    await Task.Delay(120);
+                    await Task.Delay(50);
                 }
 
                 if (childHwnd != IntPtr.Zero && !session.HostArea.IsDisposed)
@@ -922,772 +2053,23 @@ namespace SharkOSX.PullPit
                         if (session.ChildHwnd != IntPtr.Zero)
                             MoveWindow(session.ChildHwnd, 0, 0, session.HostArea.Width, session.HostArea.Height, true);
                     };
+
+                    LogTop($"Uruchomiono '{item.Title}' wewnątrz SHARK OS X.");
+                }
+                else
+                {
+                    CloseEmbeddedSession(session, killProcess: true);
+                    LogTop($"Timeout okna dla '{item.Title}'.");
                 }
             }
             catch (Exception ex)
             {
-                MessageBox.Show(
-                    $"Błąd uruchamiania '{item.Title}':\n{ex.Message}",
-                    "SHARK OS X // Błąd wykonania",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error
-                );
+                if (session != null)
+                    CloseEmbeddedSession(session, killProcess: true);
+                LogTop($"Błąd uruchamiania '{item.Title}': {ex.Message}");
+                MessageBox.Show($"Błąd uruchamiania '{item.Title}':\n{ex.Message}", "SHARK OS X // Błąd", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
-
-        private EmbeddedWindowSession CreateEmbeddedWindowSession(string title)
-        {
-            var session = new EmbeddedWindowSession { Title = title };
-
-            int offset = (_runningApps.Count % 5) * 28;
-            var frame = new Panel
-            {
-                Size = new Size(760, 500),
-                Location = new Point(140 + offset, 64 + offset),
-                BackColor = Color.White,
-                Padding = new Padding(1)
-            };
-            frame.Paint += (_, e) =>
-            {
-                using var pen = new Pen(Color.FromArgb(148, 163, 184), 1.5f);
-                e.Graphics.DrawRectangle(pen, 0, 0, frame.Width - 1, frame.Height - 1);
-            };
-
-            var titleBar = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 34,
-                BackColor = Color.FromArgb(241, 245, 249)
-            };
-
-            var btnClose = CreateWindowTrafficButton("✕", Color.FromArgb(239, 68, 68), 10);
-            btnClose.Click += (_, _) => CloseEmbeddedSession(session, killProcess: true);
-
-            var btnMin = CreateWindowTrafficButton("—", Color.FromArgb(245, 158, 11), 38);
-            btnMin.Click += (_, _) =>
-            {
-                frame.Visible = false;
-                UpdateTaskbarButtonState(session);
-            };
-
-            var btnMax = CreateWindowTrafficButton("□", Color.FromArgb(34, 197, 94), 66);
-            bool isMaximized = false;
-            Rectangle prevBounds = frame.Bounds;
-            btnMax.Click += (_, _) =>
-            {
-                if (!isMaximized)
-                {
-                    prevBounds = frame.Bounds;
-                    frame.Location = new Point(8, _topBar.Height + 6);
-                    frame.Size = new Size(ClientSize.Width - 16, ClientSize.Height - _topBar.Height - _taskbar.Height - 12);
-                    isMaximized = true;
-                }
-                else
-                {
-                    frame.Bounds = prevBounds;
-                    isMaximized = false;
-                }
-            };
-
-            var lblWinTitle = new Label
-            {
-                Text = title,
-                AutoSize = true,
-                Location = new Point(102, 8),
-                ForeColor = _inkPrimary,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold)
-            };
-
-            bool draggingWin = false;
-            Point dragWinStart = Point.Empty;
-            void StartWinDrag(object? s, MouseEventArgs e)
-            {
-                if (e.Button != MouseButtons.Left || isMaximized) return;
-                draggingWin = true;
-                dragWinStart = e.Location;
-                frame.BringToFront();
-            }
-            void MoveWinDrag(object? s, MouseEventArgs e)
-            {
-                if (!draggingWin) return;
-                int nx = Math.Max(0, Math.Min(ClientSize.Width - 120, frame.Left + e.X - dragWinStart.X));
-                int ny = Math.Max(_topBar.Height, Math.Min(ClientSize.Height - _taskbar.Height - 40, frame.Top + e.Y - dragWinStart.Y));
-                frame.Location = new Point(nx, ny);
-            }
-            void EndWinDrag(object? s, MouseEventArgs e) => draggingWin = false;
-
-            titleBar.MouseDown += StartWinDrag;
-            titleBar.MouseMove += MoveWinDrag;
-            titleBar.MouseUp += EndWinDrag;
-            lblWinTitle.MouseDown += StartWinDrag;
-            lblWinTitle.MouseMove += MoveWinDrag;
-            lblWinTitle.MouseUp += EndWinDrag;
-
-            titleBar.Controls.AddRange(new Control[] { btnClose, btnMin, btnMax, lblWinTitle });
-
-            var hostArea = new Panel
-            {
-                Dock = DockStyle.Fill,
-                BackColor = Color.White
-            };
-
-            frame.Controls.Add(hostArea);
-            frame.Controls.Add(titleBar);
-
-            var taskBtn = new Button
-            {
-                Text = $"▣ {title}",
-                FlatStyle = FlatStyle.Flat,
-                FlatAppearance = { BorderSize = 1, BorderColor = _accentBlue },
-                BackColor = Color.White,
-                ForeColor = _inkPrimary,
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-                Size = new Size(138, 30),
-                Margin = new Padding(0, 1, 6, 0),
-                Cursor = Cursors.Hand
-            };
-
-            taskBtn.Click += (_, _) =>
-            {
-                if (!frame.Visible)
-                {
-                    frame.Visible = true;
-                    frame.BringToFront();
-                }
-                else
-                {
-                    frame.Visible = false;
-                }
-                UpdateTaskbarButtonState(session);
-            };
-
-            session.FramePanel = frame;
-            session.HostArea = hostArea;
-            session.TaskbarButton = taskBtn;
-
-            _runningApps.Add(session);
-            _runningAppsFlow.Controls.Add(taskBtn);
-            Controls.Add(frame);
-            frame.BringToFront();
-            if (_startMenu.Visible) _startMenu.BringToFront();
-
-            return session;
-        }
-
-        private void UpdateTaskbarButtonState(EmbeddedWindowSession session)
-        {
-            if (session.FramePanel.Visible)
-            {
-                session.TaskbarButton.BackColor = Color.White;
-                session.TaskbarButton.FlatAppearance.BorderColor = _accentBlue;
-            }
-            else
-            {
-                session.TaskbarButton.BackColor = Color.FromArgb(226, 232, 240);
-                session.TaskbarButton.FlatAppearance.BorderColor = Color.FromArgb(148, 163, 184);
-            }
-        }
-
-        private void CloseEmbeddedSession(EmbeddedWindowSession session, bool killProcess)
-        {
-            if (!_runningApps.Contains(session)) return;
-            _runningApps.Remove(session);
-
-            if (killProcess)
-            {
-                try
-                {
-                    if (session.Process != null && !session.Process.HasExited)
-                        session.Process.Kill(entireProcessTree: true);
-                }
-                catch { }
-            }
-
-            if (session.TaskbarButton != null && !session.TaskbarButton.IsDisposed)
-            {
-                _runningAppsFlow.Controls.Remove(session.TaskbarButton);
-                session.TaskbarButton.Dispose();
-            }
-
-            if (session.FramePanel != null && !session.FramePanel.IsDisposed)
-            {
-                Controls.Remove(session.FramePanel);
-                session.FramePanel.Dispose();
-            }
-        }
-
-        private static Button CreateWindowTrafficButton(string text, Color back, int x)
-        {
-            return new Button
-            {
-                Text = text,
-                FlatStyle = FlatStyle.Flat,
-                FlatAppearance = { BorderSize = 0 },
-                BackColor = back,
-                ForeColor = Color.White,
-                Font = new Font("Segoe UI", 7.5f, FontStyle.Bold),
-                Size = new Size(22, 22),
-                Location = new Point(x, 6),
-                Cursor = Cursors.Hand
-            };
-        }
-
-        // ================= OKNO BAZY ZAUFANYCH TWÓRCÓW (TURSO) =================
-        private void OpenTrustManagerDialog()
-        {
-            using var dlg = new Form
-            {
-                Text = "SHARK OS X // Baza Zaufanych Twórców (Turso libSQL)",
-                Size = new Size(600, 490),
-                StartPosition = FormStartPosition.CenterParent,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false,
-                MinimizeBox = false,
-                BackColor = Color.FromArgb(248, 250, 252)
-            };
-
-            var txtTursoUrl = new TextBox
-            {
-                Text = _cfg.TursoUrl,
-                PlaceholderText = "Turso URL (np. https://twoja-baza.turso.io)",
-                Location = new Point(16, 14),
-                Size = new Size(550, 26)
-            };
-
-            var txtTursoToken = new TextBox
-            {
-                Text = _cfg.TursoAuthToken,
-                PlaceholderText = "Turso Auth Token",
-                UseSystemPasswordChar = true,
-                Location = new Point(16, 46),
-                Size = new Size(420, 26)
-            };
-
-            var btnConnect = new Button
-            {
-                Text = "Połącz i pobierz",
-                Location = new Point(444, 45),
-                Size = new Size(122, 28),
-                BackColor = _accentBlue,
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat
-            };
-
-            var list = new ListBox
-            {
-                Location = new Point(16, 84),
-                Size = new Size(550, 210),
-                Font = new Font("Consolas", 9.5f)
-            };
-
-            void ReloadList()
-            {
-                list.Items.Clear();
-                foreach (var kv in _trustedKeysCache)
-                    list.Items.Add($"{kv.Key}  ==>  {kv.Value}");
-            }
-            ReloadList();
-
-            btnConnect.Click += async (_, _) =>
-            {
-                _cfg.TursoUrl = txtTursoUrl.Text.Trim();
-                _cfg.TursoAuthToken = txtTursoToken.Text.Trim();
-                SaveLocalConfig();
-                await RefreshTrustedKeysFromTursoAsync(showErrors: true);
-                ReloadList();
-                ScanRepoAndLayoutItems();
-            };
-
-            var txtKey = new TextBox
-            {
-                PlaceholderText = "Klucz z pliku .keypullozetext",
-                Location = new Point(16, 306),
-                Size = new Size(268, 26)
-            };
-
-            var txtAuthor = new TextBox
-            {
-                PlaceholderText = "Nazwa twórcy (np. Lotozian)",
-                Location = new Point(294, 306),
-                Size = new Size(272, 26)
-            };
-
-            var btnAdd = new Button
-            {
-                Text = "➕ Zapisz w Turso",
-                Location = new Point(16, 344),
-                Size = new Size(268, 36),
-                BackColor = _trustGreen,
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat
-            };
-
-            btnAdd.Click += async (_, _) =>
-            {
-                if (string.IsNullOrWhiteSpace(txtKey.Text) || string.IsNullOrWhiteSpace(txtAuthor.Text)) return;
-                _cfg.TursoUrl = txtTursoUrl.Text.Trim();
-                _cfg.TursoAuthToken = txtTursoToken.Text.Trim();
-                SaveLocalConfig();
-
-                try
-                {
-                    await UpsertTrustedAuthorTursoAsync(txtKey.Text.Trim(), txtAuthor.Text.Trim());
-                    await RefreshTrustedKeysFromTursoAsync(showErrors: true);
-                    ReloadList();
-                    ScanRepoAndLayoutItems();
-                    txtKey.Clear();
-                    txtAuthor.Clear();
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show($"Nie udało się zapisać w Turso:\n{ex.Message}", "SHARK OS X // Turso Error");
-                }
-            };
-
-            var btnRemove = new Button
-            {
-                Text = "🗑️ Usuń z Turso",
-                Location = new Point(294, 344),
-                Size = new Size(272, 36),
-                BackColor = Color.FromArgb(239, 68, 68),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat
-            };
-
-            btnRemove.Click += async (_, _) =>
-            {
-                if (list.SelectedItem is not string line) return;
-                string key = line.Split("==>")[0].Trim();
-                _cfg.TursoUrl = txtTursoUrl.Text.Trim();
-                _cfg.TursoAuthToken = txtTursoToken.Text.Trim();
-                SaveLocalConfig();
-
-                try
-                {
-                    await DeleteTrustedAuthorTursoAsync(key);
-                    await RefreshTrustedKeysFromTursoAsync(showErrors: true);
-                    ReloadList();
-                    ScanRepoAndLayoutItems();
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show($"Nie udało się usunąć z Turso:\n{ex.Message}", "SHARK OS X // Turso Error");
-                }
-            };
-
-            dlg.Controls.AddRange(new Control[] { txtTursoUrl, txtTursoToken, btnConnect, list, txtKey, txtAuthor, btnAdd, btnRemove });
-            dlg.ShowDialog(this);
-        }
-
-        // ================= KREATOR PACZEK .PLLP / .PULLPIT =================
-        private void OpenPackageBuilderDialog()
-        {
-            using var dlg = new Form
-            {
-                Text = "SHARK OS X // Kreator paczek .pllp / .pullpit",
-                Size = new Size(540, 370),
-                StartPosition = FormStartPosition.CenterParent,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false,
-                MinimizeBox = false,
-                BackColor = Color.FromArgb(248, 250, 252)
-            };
-
-            var txtName = new TextBox { PlaceholderText = "Nazwa aplikacji (bez rozszerzenia)", Location = new Point(18, 20), Size = new Size(340, 26) };
-            var cmbExt = new ComboBox { Location = new Point(368, 20), Size = new Size(138, 26), DropDownStyle = ComboBoxStyle.DropDownList };
-            cmbExt.Items.AddRange(new object[] { ".pllp", ".pullpit" });
-            cmbExt.SelectedIndex = 0;
-
-            var txtKey = new TextBox { Text = "LOTOZIAN-MASTER-KEY", PlaceholderText = "Klucz podpisu (.keypullozetext)", Location = new Point(18, 60), Size = new Size(488, 26) };
-            var txtMainCs = new TextBox { PlaceholderText = "Ścieżka do mainscript (*.cs)...", Location = new Point(18, 100), Size = new Size(380, 26), ReadOnly = true };
-            var btnPickCs = new Button { Text = "Wybierz .cs", Location = new Point(406, 99), Size = new Size(100, 28) };
-            btnPickCs.Click += (_, _) =>
-            {
-                using var ofd = new OpenFileDialog { Filter = "Plik C# (*.cs)|*.cs" };
-                if (ofd.ShowDialog() == DialogResult.OK) txtMainCs.Text = ofd.FileName;
-            };
-
-            var txtIconPng = new TextBox { PlaceholderText = "Opcjonalna ikona (*.png) do app/icon/...", Location = new Point(18, 140), Size = new Size(380, 26), ReadOnly = true };
-            var btnPickPng = new Button { Text = "Wybierz .png", Location = new Point(406, 139), Size = new Size(100, 28) };
-            btnPickPng.Click += (_, _) =>
-            {
-                using var ofd = new OpenFileDialog { Filter = "Obraz PNG (*.png)|*.png" };
-                if (ofd.ShowDialog() == DialogResult.OK) txtIconPng.Text = ofd.FileName;
-            };
-
-            var txtExtraScripts = new TextBox { PlaceholderText = "Opcjonalny folder dodatkowych skryptów (app/script/scripts)...", Location = new Point(18, 180), Size = new Size(380, 26), ReadOnly = true };
-            var btnPickFolder = new Button { Text = "Folder...", Location = new Point(406, 179), Size = new Size(100, 28) };
-            btnPickFolder.Click += (_, _) =>
-            {
-                using var fbd = new FolderBrowserDialog();
-                if (fbd.ShowDialog() == DialogResult.OK) txtExtraScripts.Text = fbd.SelectedPath;
-            };
-
-            var btnCreate = new Button
-            {
-                Text = "📦 Spakuj do src_repo",
-                Location = new Point(18, 235),
-                Size = new Size(488, 42),
-                BackColor = _accentBlue,
-                ForeColor = Color.White,
-                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
-                FlatStyle = FlatStyle.Flat
-            };
-            btnCreate.Click += (_, _) =>
-            {
-                if (string.IsNullOrWhiteSpace(txtName.Text) || !File.Exists(txtMainCs.Text))
-                {
-                    MessageBox.Show("Podaj nazwę aplikacji i wybierz główny plik .cs!", "Brak danych");
-                    return;
-                }
-
-                string outFile = Path.Combine(_srcRepoPath, $"{txtName.Text.Trim()}{cmbExt.SelectedItem}");
-                if (File.Exists(outFile)) File.Delete(outFile);
-
-                using (var zip = ZipFile.Open(outFile, ZipArchiveMode.Create))
-                {
-                    var keyEntry = zip.CreateEntry("signature.keypullozetext");
-                    using (var sw = new StreamWriter(keyEntry.Open(), Encoding.UTF8))
-                        sw.Write(txtKey.Text.Trim());
-
-                    if (File.Exists(txtIconPng.Text))
-                        zip.CreateEntryFromFile(txtIconPng.Text, "app/icon/icon.png");
-
-                    zip.CreateEntryFromFile(txtMainCs.Text, $"app/script/mainscript/{Path.GetFileName(txtMainCs.Text)}");
-
-                    if (Directory.Exists(txtExtraScripts.Text))
-                    {
-                        foreach (var f in Directory.GetFiles(txtExtraScripts.Text, "*.*", SearchOption.AllDirectories))
-                        {
-                            string rel = Path.GetRelativePath(txtExtraScripts.Text, f).Replace('\\', '/');
-                            zip.CreateEntryFromFile(f, $"app/script/scripts/{rel}");
-                        }
-                    }
-                }
-
-                ScanRepoAndLayoutItems();
-                dlg.Close();
-            };
-
-            dlg.Controls.AddRange(new Control[] { txtName, cmbExt, txtKey, txtMainCs, btnPickCs, txtIconPng, btnPickPng, txtExtraScripts, btnPickFolder, btnCreate });
-            dlg.ShowDialog(this);
-        }
-
-        // ================= WBUDOWANE AI (GEMINI API + ZAPIS DO *.CS) =================
-        private void OpenGeminiAssistantDialog()
-        {
-            string lastAiCode = string.Empty;
-
-            using var dlg = new Form
-            {
-                Text = "SHARK OS X // Wbudowane AI (Gemini API)",
-                Size = new Size(700, 560),
-                StartPosition = FormStartPosition.CenterParent,
-                BackColor = Color.FromArgb(248, 250, 252)
-            };
-
-            var txtApiKey = new TextBox
-            {
-                Text = _cfg.GeminiApiKey,
-                PlaceholderText = "Wklej swój klucz Gemini API (AIza...)",
-                UseSystemPasswordChar = true,
-                Location = new Point(16, 14),
-                Size = new Size(520, 26)
-            };
-            var btnSaveKey = new Button
-            {
-                Text = "Zapisz klucz",
-                Location = new Point(544, 13),
-                Size = new Size(124, 28),
-                BackColor = _inkPrimary,
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat
-            };
-            btnSaveKey.Click += (_, _) =>
-            {
-                _cfg.GeminiApiKey = txtApiKey.Text.Trim();
-                SaveLocalConfig();
-                MessageBox.Show("Klucz Gemini API zapisany lokalnie.", "Zapisano");
-            };
-
-            var txtChat = new TextBox
-            {
-                Multiline = true,
-                ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
-                Location = new Point(16, 50),
-                Size = new Size(652, 330),
-                Font = new Font("Segoe UI", 9.5f),
-                BackColor = Color.White,
-                Text = "Witaj w SHARK OS X AI! Poproś o aplikację C# (.NET 10 Windows Forms), a potem zapisz kod jako *.cs do src_repo.\r\n\r\n"
-            };
-
-            var txtPrompt = new TextBox
-            {
-                PlaceholderText = "Napisz prompt do Gemini...",
-                Location = new Point(16, 392),
-                Size = new Size(520, 28)
-            };
-            var btnSend = new Button
-            {
-                Text = "Wyślij ✨",
-                Location = new Point(544, 391),
-                Size = new Size(124, 30),
-                BackColor = _accentBlue,
-                ForeColor = Color.White,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                FlatStyle = FlatStyle.Flat
-            };
-
-            var txtFileName = new TextBox
-            {
-                PlaceholderText = "Nazwa pliku .cs w src_repo (np. Kalkulator)",
-                Location = new Point(16, 434),
-                Size = new Size(420, 28)
-            };
-
-            var btnSaveCodeToCs = new Button
-            {
-                Text = "💾 Zapisz kod do *.cs",
-                Location = new Point(444, 433),
-                Size = new Size(224, 32),
-                BackColor = _trustGreen,
-                ForeColor = Color.White,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                FlatStyle = FlatStyle.Flat
-            };
-
-            btnSend.Click += async (_, _) =>
-            {
-                string key = txtApiKey.Text.Trim();
-                string prompt = txtPrompt.Text.Trim();
-                if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(prompt)) return;
-
-                txtPrompt.Clear();
-                btnSend.Enabled = false;
-                txtChat.AppendText($"Ty: {prompt}\r\n");
-
-                try
-                {
-                    string reply = await CallGeminiApiAsync(key, prompt);
-                    lastAiCode = ExtractCodeBlockOrRaw(reply);
-                    txtChat.AppendText($"Gemini: {reply}\r\n\r\n");
-                }
-                catch (Exception ex)
-                {
-                    txtChat.AppendText($"[Błąd API]: {ex.Message}\r\n\r\n");
-                }
-                finally
-                {
-                    btnSend.Enabled = true;
-                }
-            };
-
-            btnSaveCodeToCs.Click += (_, _) =>
-            {
-                string rawName = txtFileName.Text.Trim();
-                if (string.IsNullOrWhiteSpace(rawName))
-                {
-                    MessageBox.Show("Wpisz nazwę pliku .cs (np. MojaApka).", "Brak nazwy");
-                    return;
-                }
-
-                string codeToSave = !string.IsNullOrWhiteSpace(lastAiCode)
-                    ? lastAiCode
-                    : ExtractCodeBlockOrRaw(txtChat.Text);
-
-                if (string.IsNullOrWhiteSpace(codeToSave))
-                {
-                    MessageBox.Show("Brak wygenerowanego kodu do zapisania.", "Brak kodu");
-                    return;
-                }
-
-                string cleanName = Path.GetFileNameWithoutExtension(rawName);
-                foreach (char bad in Path.GetInvalidFileNameChars())
-                    cleanName = cleanName.Replace(bad, '_');
-
-                string destPath = Path.Combine(_srcRepoPath, $"{cleanName}.cs");
-                File.WriteAllText(destPath, codeToSave, Encoding.UTF8);
-                ScanRepoAndLayoutItems();
-
-                MessageBox.Show($"Zapisano do:\n{destPath}", "SHARK OS X // Zapisano skrypt .cs");
-            };
-
-            dlg.Controls.AddRange(new Control[] { txtApiKey, btnSaveKey, txtChat, txtPrompt, btnSend, txtFileName, btnSaveCodeToCs });
-            dlg.ShowDialog(this);
-        }
-
-        private static string ExtractCodeBlockOrRaw(string text)
-        {
-            if (string.IsNullOrWhiteSpace(text)) return string.Empty;
-            int startIdx = text.IndexOf("```csharp", StringComparison.OrdinalIgnoreCase);
-            if (startIdx >= 0)
-            {
-                int contentStart = text.IndexOf('\n', startIdx);
-                if (contentStart >= 0)
-                {
-                    int endIdx = text.IndexOf("```", contentStart);
-                    if (endIdx > contentStart)
-                        return text.Substring(contentStart + 1, endIdx - contentStart - 1).Trim();
-                }
-            }
-
-            int anyFence = text.IndexOf("```", StringComparison.Ordinal);
-            if (anyFence >= 0)
-            {
-                int contentStart = text.IndexOf('\n', anyFence);
-                if (contentStart >= 0)
-                {
-                    int endIdx = text.IndexOf("```", contentStart);
-                    if (endIdx > contentStart)
-                        return text.Substring(contentStart + 1, endIdx - contentStart - 1).Trim();
-                }
-            }
-
-            return text.Trim();
-        }
-
-        private static async Task<string> CallGeminiApiAsync(string apiKey, string userPrompt)
-        {
-            string url = $"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={Uri.EscapeDataString(apiKey)}";
-
-            var payload = new
-            {
-                contents = new[]
-                {
-                    new
-                    {
-                        parts = new[]
-                        {
-                            new { text = "Jesteś wbudowanym asystentem systemu SHARK OS X (C# .NET 10 Windows Forms). Gdy piszesz kod C#, zwracaj kompletny pojedynczy plik z [STAThread] public static void Main() oraz Application.Run(...). Odpowiadaj zwięźle po polsku.\n\nPytanie użytkownika: " + userPrompt }
-                        }
-                    }
-                }
-            };
-
-            string jsonBody = JsonSerializer.Serialize(payload);
-            using var content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
-            using var response = await _http.PostAsync(url, content);
-            string responseText = await response.Content.ReadAsStringAsync();
-
-            if (!response.IsSuccessStatusCode)
-                throw new Exception($"HTTP {(int)response.StatusCode}: {responseText}");
-
-            using var doc = JsonDocument.Parse(responseText);
-            var text = doc.RootElement
-                .GetProperty("candidates")[0]
-                .GetProperty("content")
-                .GetProperty("parts")[0]
-                .GetProperty("text")
-                .GetString();
-
-            return text ?? "(brak odpowiedzi)";
-        }
-
-        // ================= RENDEROWANIE PULPITU =================
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-
-            int usableHeight = Math.Max(1, ClientSize.Height - _topBar.Height - _taskbar.Height);
-            var canvasRect = new Rectangle(0, _topBar.Height, ClientSize.Width, usableHeight);
-            using (var grad = new LinearGradientBrush(canvasRect, _bgTop, _bgBottom, LinearGradientMode.Vertical))
-                g.FillRectangle(grad, canvasRect);
-
-            if (_items.Count == 0)
-            {
-                using var emptyFont = new Font("Segoe UI", 11f);
-                using var emptyBrush = new SolidBrush(_inkMuted);
-                g.DrawString(
-                    "Brak aplikacji w src_repo.\nWrzuć pliki *.cs, *.pllp lub *.pullpit albo otwórz Menu Start (🦈 Start).",
-                    emptyFont, emptyBrush, new RectangleF(48, 74, ClientSize.Width - 96, 120));
-                return;
-            }
-
-            var sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-
-            foreach (var item in _items)
-            {
-                var r = item.Bounds;
-                r.Offset(0, _scrollOffsetY);
-
-                if (r.Bottom < _topBar.Height || r.Top > ClientSize.Height - _taskbar.Height)
-                    continue;
-
-                using var cardPath = CreateRoundedRectangle(r, 22);
-                using var fillBrush = new SolidBrush(_cardFill);
-                using var borderPen = new Pen(_cardBorder, 1.3f);
-
-                g.FillPath(fillBrush, cardPath);
-                g.DrawPath(borderPen, cardPath);
-
-                var iconBox = new Rectangle(r.X + (r.Width - 46) / 2, r.Y + 14, 46, 46);
-                if (item.CustomIcon != null)
-                {
-                    g.DrawImage(item.CustomIcon, iconBox);
-                }
-                else
-                {
-                    using var badgePath = CreateRoundedRectangle(iconBox, 12);
-                    Color badgeCol = item.IsPackage ? _trustGreen : _accentBlue;
-                    using var badgeBrush = new SolidBrush(Color.FromArgb(24, badgeCol));
-                    using var badgeFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-                    using var badgeTextBrush = new SolidBrush(badgeCol);
-                    g.FillPath(badgeBrush, badgePath);
-                    g.DrawString(item.IsPackage ? ".PLLP" : ".CS", badgeFont, badgeTextBrush, iconBox, sfCenter);
-                }
-
-                if (item.IsPackage)
-                {
-                    var statusRect = new Rectangle(r.X + 14, r.Y + 64, r.Width - 28, 17);
-                    using var stFont = new Font("Segoe UI", 7.2f, FontStyle.Bold);
-                    using var stBrush = new SolidBrush(item.IsTrusted ? _trustGreen : _warnAmber);
-                    string stText = item.IsTrusted ? $"✓ {item.TrustedAuthorName}" : "⚠ Nieznany podpis";
-                    g.DrawString(stText, stFont, stBrush, statusRect, sfCenter);
-                }
-
-                var titleRect = new RectangleF(r.X + 6, r.Y + 82, r.Width - 12, 32);
-                using var titleFont = new Font("Segoe UI", 8.8f, FontStyle.Bold);
-                using var titleBrush = new SolidBrush(_inkPrimary);
-                g.DrawString(item.Title, titleFont, titleBrush, titleRect, sfCenter);
-            }
-        }
-
-        private static GraphicsPath CreateRoundedRectangle(Rectangle bounds, int radius)
-        {
-            int d = radius * 2;
-            var path = new GraphicsPath();
-            path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
-            path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
-            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
-            path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-
-        [DllImport("gdi32.dll")]
-        private static extern IntPtr CreateRoundRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect, int nWidthEllipse, int nHeightEllipse);
-
-        [DllImport("user32.dll")]
-        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, nuint dwExtraInfo);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
 
         [STAThread]
         public static void Main()
