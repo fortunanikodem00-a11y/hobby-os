@@ -21,7 +21,7 @@ internal static class SharkRawLinks
 {
     public const string OsLogoRawUrl = "https://github.com/fortunanikodem00-a11y/sharkos/blob/content-load/SH4RK%20OS%20logo.png?raw=true";
     public const string StoreLogoRawUrl = "https://github.com/fortunanikodem00-a11y/sharkos/blob/content-load/pullpit-store-logo.png?raw=true";
-    public const string WallpaperAviRawUrl = "https://github.com/fortunanikodem00-a11y/sharkos/raw/refs/heads/content-load/shark-os.avi";
+    public const string WallpaperRawUrl = "https://github.com/fortunanikodem00-a11y/sharkos/raw/refs/heads/content-load/shark-os.avi";
     public const string FontTtfRawUrl = "https://github.com/fortunanikodem00-a11y/sharkos/raw/refs/heads/content-load/OpenMojiCOLRv0%20(1).ttf";
 
     // Bezpośrednie czytanie zawartości repozytorium GitHub (nie JSON manifest!)
