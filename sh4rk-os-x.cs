@@ -203,11 +203,11 @@ namespace SharkOSX.PullPit
             _aviVideoHost.Bounds = ClientRectangle;
             Controls.Add(_aviVideoHost);
 
-            BuildWin12TopIsland();
+          BuildWin12TopIsland();
             BuildWin12BottomDock();
-            BuildWin12StartMenu();
+            BuildStartMenu();
             BuildLockScreen();
-
+            
             // Najpierw wczytaj lokalną zapisaną czcionkę i tapetę (jeśli użytkownik wybrał z dysku)
             LoadLocalFontIfConfigured();
             LoadLocalWallpaperIfConfigured();
